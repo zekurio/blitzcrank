@@ -107,7 +107,7 @@ function mcpTool(
         context.abortSignal,
       )
       return {
-        content: modelContent(result, viewsImages),
+        output: modelContent(result, viewsImages),
         isError: result.isError === true,
       }
     },

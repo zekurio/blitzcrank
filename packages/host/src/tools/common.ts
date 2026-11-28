@@ -14,7 +14,7 @@ export function toText(data: JsonValue): string {
 export type ToolResultDetails = Record<string, string | number | boolean | null>
 
 export function textResult(data: JsonValue, details: ToolResultDetails = {}) {
-  return { content: [{ type: "text" as const, text: toText(data) }], details }
+  return { output: [{ type: "text" as const, text: toText(data) }], details }
 }
 
 export class ToolError extends Data.TaggedError("ToolError")<{

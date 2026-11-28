@@ -16,7 +16,9 @@ server adds the credentials and JSON output; never pass either.
 
 Arr owns release suitability, blocklisting, replacement, import, and rename.
 Prefer Arr remediation for tracked releases. SAB completion proves neither
-Arr import nor Matinee playback.
+Arr import nor Matinee playback. Anvil converts completed Arr downloads before
+the Arr imports them, and usually deletes SAB's copy when it publishes. Load
+`anvil` when an Arr waits on a completed job or a job's `storage` is gone.
 
 ## Diagnosis
 
@@ -52,7 +54,8 @@ means the write ran and only the read-back failed.
 - `sabnzbd_delete_job` takes `from` (`queue` or `history`) and `deleteFiles`.
   Use it only for confirmed orphans in the correct list. Compare IDs,
   category, title, and submitter. Never delete Arr's expected copy. Set
-  `deleteFiles: true` only for intended, justified data destruction.
+  `deleteFiles: true` only for intended, justified data destruction. Never
+  delete a completed job whose files Anvil may still be converting.
 - `sabnzbd_pause_job` needs a concrete downloader reason. Use
   `sabnzbd_resume_job` only when owning Arr state remains consistent. Respect
   intentional schedules and global pauses.
@@ -62,6 +65,6 @@ means the write ran and only the read-back failed.
   category, so moving a job it submitted can hide the job from it. Read
   `sabnzbd_categories` and the category of that Arr's other jobs first.
 
-While repair, unpack, or post-processing progresses, wait. Do not force/manual
+While repair, unpack, post-processing, or Anvil's conversion progresses, wait. Do not force/manual
 import, remove, blocklist, retry, search, or refresh. After completion, verify
 Arr import and that Matinee lists the file.

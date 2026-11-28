@@ -181,9 +181,9 @@ export function radarrActions(arr: Arr) {
         arrRequest(arr, `/api/v3/moviefile/${params.movieFileId}`, {
           method: "DELETE",
         }).pipe(
-          Effect.map(
-            (): JsonValue => ({ deleted: `movie file ${params.movieFileId}` }),
-          ),
+          Effect.map((): JsonValue => ({
+            deleted: `movie file ${params.movieFileId}`,
+          })),
         ),
       verify: (params) =>
         verifyDeleted(

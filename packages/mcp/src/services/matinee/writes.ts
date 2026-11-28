@@ -93,15 +93,14 @@ function readBackTitle(
   confirmed: string,
 ): Effect.Effect<JsonValue, ToolFailure> {
   return readTitle(account, titleId, undefined).pipe(
-    Effect.map(
-      (title): JsonValue =>
-        expected(title)
-          ? { confirmed, title: titleMatch(title) }
-          : {
-              warning:
-                "the title does not show the expected match; read it again",
-              title: titleMatch(title),
-            },
+    Effect.map((title): JsonValue =>
+      expected(title)
+        ? { confirmed, title: titleMatch(title) }
+        : {
+            warning:
+              "the title does not show the expected match; read it again",
+            title: titleMatch(title),
+          },
     ),
   )
 }
@@ -157,14 +156,12 @@ export function matineeActions(account: MatineeAccount) {
         ),
       verify: (params) =>
         readLibrary(account, params.libraryId, undefined).pipe(
-          Effect.map(
-            (library): JsonValue => ({
-              queued: true,
-              scanning: library.scanning ?? null,
-              lastScannedAt: library.lastScannedAt ?? null,
-              note: "the scan is queued or running; this shows no file arrived. Read the title or matinee_files once it is done, and matinee_jobs for its probe",
-            }),
-          ),
+          Effect.map((library): JsonValue => ({
+            queued: true,
+            scanning: library.scanning ?? null,
+            lastScannedAt: library.lastScannedAt ?? null,
+            note: "the scan is queued or running; this shows no file arrived. Read the title or matinee_files once it is done, and matinee_jobs for its probe",
+          })),
         ),
     }),
     refresh_title: action({
@@ -214,9 +211,8 @@ export function matineeActions(account: MatineeAccount) {
           body: {},
           timeoutMs: METADATA_TIMEOUT_MS,
         }).pipe(
-          Effect.map(
-            (title): JsonValue =>
-              isJsonObject(title) ? { refreshed: titleMatch(title) } : null,
+          Effect.map((title): JsonValue =>
+            isJsonObject(title) ? { refreshed: titleMatch(title) } : null,
           ),
         ),
       verify: (params, _result, state) =>
@@ -300,9 +296,8 @@ export function matineeActions(account: MatineeAccount) {
           body: { providerId: params.providerId },
           timeoutMs: METADATA_TIMEOUT_MS,
         }).pipe(
-          Effect.map(
-            (title): JsonValue =>
-              isJsonObject(title) ? { matched: titleMatch(title) } : null,
+          Effect.map((title): JsonValue =>
+            isJsonObject(title) ? { matched: titleMatch(title) } : null,
           ),
         ),
       verify: (params) =>
@@ -459,9 +454,8 @@ export function matineeRequestActions(account: MatineeAccount) {
           },
           timeoutMs: 60_000,
         }).pipe(
-          Effect.map(
-            (item): JsonValue =>
-              isJsonObject(item) ? { request: compactRequestItem(item) } : null,
+          Effect.map((item): JsonValue =>
+            isJsonObject(item) ? { request: compactRequestItem(item) } : null,
           ),
         ),
       verify: (_params, _result, state) =>

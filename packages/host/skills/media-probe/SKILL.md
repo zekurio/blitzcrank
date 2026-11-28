@@ -25,7 +25,8 @@ rejected.
 the largest media file. It returns the ffprobe summary: duration, overall
 bitrate, streams, and audio and subtitle languages. A video stream adds its
 resolution, bitrate, frame rate, bit depth, dynamic range, and codec profile
-when the file declares them.
+when the file declares them. `anvilProcessed: true` marks a file Anvil
+published; load `anvil` to read it.
 
 Use Arr file paths, the queue item's output path, the completed SAB job's
 storage path, or a Matinee library folder joined with a file's `relativePath`
@@ -46,8 +47,8 @@ Compare source and imported files:
 
 - Absent in source: the same release cannot add it. Search only if a different
   release is plausible. No source means an availability limit, not a repair.
-- Present before import but absent after: investigate post-processing and
-  import history, not another grab.
+- Present before import but absent after: Anvil's flow or post-processing
+  dropped it. Load `anvil` and check import history, not another grab.
 - Present throughout: inspect Matinee's tracks, stream selection, and client
   preferences.
 
@@ -63,7 +64,10 @@ siblings from the same season or release.
 
 - A resolution far below the quality name, such as 640x360 named 1080p, or a
   bitrate a fraction of its siblings', is file evidence of a bad release. The
-  remedy is another release, not playback settings.
+  remedy is another release, not playback settings. Compare bitrate only
+  between files with the same codec and `anvilProcessed` state: an Anvil
+  encode is meant to be far smaller than the release, and a cropped height
+  such as 1920x800 is still 1080p.
 - If resolution and bitrate match the name and the siblings, the file is fine.
   Look at playback instead, such as Matinee transcoding, the client, or the
   network.

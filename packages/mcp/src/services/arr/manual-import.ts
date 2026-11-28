@@ -261,13 +261,11 @@ export function folderScanAction(
         Effect.map((matches) => ({
           state: null,
           summary: `Scan ${params.path} and import what ${arr.service} accepts: ${matches.length} candidate file(s)`,
-          effects: matches.map(
-            (match): WriteEffect => ({
-              kind: "import",
-              target: match.path,
-              detail: `mapped to ${mapping(match.candidate)}`,
-            }),
-          ),
+          effects: matches.map((match): WriteEffect => ({
+            kind: "import",
+            target: match.path,
+            detail: `mapped to ${mapping(match.candidate)}`,
+          })),
           warnings: candidateWarnings(matches),
         })),
       ),

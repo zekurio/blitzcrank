@@ -1,43 +1,8 @@
 packages:
   - packages/*
 
-overrides:
-  # oxfmt 0.59.0 pins a worker pool affected by GHSA-85c8-ppgw-ccpr.
-  "oxfmt@0.59.0>tinypool": 2.1.2
-  # express-rate-limit 8.7.1 pulls ip-address 10.7.3, affected by GHSA-rxp7-6hxx-x8q5.
-  "express-rate-limit@8.7.1>ip-address": 10.7.4
-  # pi-coding-agent 1.1.0 pins undici 8.10.2, which openai shares as a peer.
-  # Below 8.12.2 it has eight advisories, GHSA-xjj6-f33q-929c among them.
-  "undici@8.10.2": 8.12.3
-  # Pulled by the Anthropic, OpenAI, and MCP SDKs; GHSA-mrhx-c7xc-m3w5.
-  "zod@4.4.3": 4.6.7
-  # Pulled by the MCP SDK's express; GHSA-27r3-jxmh-p828.
-  "body-parser@2.3.0": 2.4.0
-  # Pulled by express and body-parser; GHSA-6pq8-jhm2-2vcw.
-  "qs@6.16.0": 6.16.1
-  # Pulled by ajv; GHSA-w74x-v6f9-j3xg and three more.
-  "fast-uri@3.1.8": 3.1.9
-  # pi-coding-agent 1.1.0 pins minimatch 10.2.6; GHSA-g3hv-75wg-m249.
-  "minimatch@10.2.6": 11.0.4
-  # Pulled by the MCP SDK; GHSA-4m76-xfj5-7975 and four more.
-  "hono@4.13.13": 4.13.16
-  # Pulled by the MCP SDK; GHSA-qv5m-9pm6-hqp3 and GHSA-jpvv-r467-5p4w.
-  "@hono/node-server@2.1.4": 2.1.6
-
 allowBuilds:
   esbuild: true
   "@google/genai": false
   protobufjs: false
   msgpackr-extract: false
-
-minimumReleaseAgeExclude:
-  - "@earendil-works/pi-agent-core@1.1.0"
-  - "@earendil-works/pi-ai@1.1.0"
-  - "@earendil-works/pi-coding-agent@1.1.0"
-  - "@earendil-works/pi-telemetry@1.1.0"
-  - "@earendil-works/pi-tui@1.1.0"
-  - "@earendil-works/chord@1.1.0"
-  - "@earendil-works/pi-codemode@1.1.0"
-  - "@earendil-works/pi-mcp@1.1.0"
-  - "@earendil-works/pi-durable@1.1.0"
-  - "@modelcontextprotocol/sdk@1.32.1"

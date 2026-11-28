@@ -82,7 +82,8 @@ For stream/playback reports, load `media-probe`. Probe the paths the services
 report: the episode file's path, the queue item's output path, or the completed
 SAB job's storage path. Inspect Matinee's tracks. Arr `languages` parse release
 names. `MULTi`, `DL`, and `GERMAN` do not prove stream contents or justify
-replacement.
+replacement. A probe with `anvilProcessed` is a file Anvil converted: load
+`anvil` before you read its bitrate, HDR, or tracks as release defects.
 
 ## Writes
 
@@ -177,7 +178,9 @@ For stalls, diagnose category, mapping, permissions, space, locks, naming, and
 usable video. Read `sonarr_download_clients` for the category Sonarr hands the
 client and the path mappings, `sonarr_disk_space` for space, and
 `sonarr_health` for what Sonarr itself reports. Allow download, repair, and
-unpack work to finish. Fix infrastructure before retrying.
+unpack work to finish. Fix infrastructure before retrying. A completed
+download whose `outputPath` does not exist yet is usually waiting on Anvil:
+load `anvil` before changing anything.
 
 `sonarr_run_command` runs `RefreshSeries`, `RescanSeries`, or
 `RefreshMonitoredDownloads` when Sonarr must re-read disk or downloader state.
@@ -206,8 +209,9 @@ written. Import only candidates mapped to that queued episode and download,
 with acceptable quality/language evidence. Reject wrong targets, samples,
 missing paths, permission or duplicate conflicts, unwanted language, and low
 score/cutoff. Never import during downloader post-processing or while files
-are locked/changing. Resolve every rejection before importing: the import does
-not wait for you to read its warnings.
+are locked/changing, and never import from SAB's storage path around Anvil.
+Resolve every rejection before importing: the import does not wait for you to
+read its warnings.
 
 Call `sonarr_manual_import` with `importMode: "move"` and `files`, each a
 candidate `path` with its `seriesId` and `episodeIds`. Pass the `folder` or

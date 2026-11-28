@@ -19,11 +19,11 @@
     "verify": "pnpm fmt:check && pnpm lint && pnpm typecheck"
   },
   "devDependencies": {
-    "@types/node": "^24.0.0",
-    "oxfmt": "0.59.0",
-    "oxlint": "1.78.0",
-    "oxlint-tsgolint": "^7.0.2001",
-    "tsx": "^4.20.0",
+    "@types/node": "^24.19.4",
+    "oxfmt": "0.80.0",
+    "oxlint": "1.95.0",
+    "oxlint-tsgolint": "^7.0.2009",
+    "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   },
   "engines": {

@@ -286,15 +286,13 @@ export function createWriteGate(deps: WriteGateDeps): WriteReview {
                 )
               }),
             ),
-            Effect.map(
-              (preview): JsonValue => ({
-                id: call.id,
-                tool: call.tool,
-                arguments: toJson(withoutReason(call.arguments)),
-                agentReason: reasonOf(call.arguments),
-                preview,
-              }),
-            ),
+            Effect.map((preview): JsonValue => ({
+              id: call.id,
+              tool: call.tool,
+              arguments: toJson(withoutReason(call.arguments)),
+              agentReason: reasonOf(call.arguments),
+              preview,
+            })),
           ),
         { concurrency: PREVIEW_CONCURRENCY },
       )
@@ -309,9 +307,9 @@ export function createWriteGate(deps: WriteGateDeps): WriteReview {
             text: turn.text,
           }),
         ),
-        decidedThisRun: [...decided.values()].map(
-          (entry): JsonValue => ({ ...entry }),
-        ),
+        decidedThisRun: [...decided.values()].map((entry): JsonValue => ({
+          ...entry,
+        })),
         pending: shown,
       })
       const answer = yield* deps.judge.judgeEffect(input, request.signal)

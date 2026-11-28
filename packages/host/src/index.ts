@@ -114,7 +114,7 @@ export function startServerEffect(): Effect.Effect<void, unknown> {
         createApp({ stats: () => ({ queued: work.queue.size }) }),
       )
       server.listen(config.port)
-      const stop = installShutdown(server, listening, work, jobs)
+      const stop = installShutdown(server, listening, work, jobs, runtime)
       yield* admission.open
       return stop
     }).pipe(
@@ -167,11 +167,13 @@ export function runEventEffect(): Effect.Effect<void, unknown> {
       jobs,
       1,
     )
-    const job = yield* work.runOnceEffect(event, (runId) =>
-      Effect.sync(() =>
-        writeEvent({ type: "run.started", runId, thread: event.thread.id }),
-      ),
-    )
+    const job = yield* work
+      .runOnceEffect(event, (runId) =>
+        Effect.sync(() =>
+          writeEvent({ type: "run.started", runId, thread: event.thread.id }),
+        ),
+      )
+      .pipe(Effect.ensuring(settleCredentialsEffect(runtime)))
     const completed = job.status === "completed"
     writeEvent({
       type: "run.finished",
@@ -219,6 +221,20 @@ function checkMcpEffect(config: Config) {
 }
 
 /**
+ * Waits for credential writes in flight, such as an OAuth refresh, so a
+ * rotated token reaches the auth file before the process exits.
+ */
+function settleCredentialsEffect(runtime: ModelRuntime): Effect.Effect<void> {
+  return Effect.tryPromise(() => runtime.settleCredentialWrites()).pipe(
+    Effect.catch((cause) =>
+      Effect.sync(() =>
+        console.warn("[shutdown] credential writes did not settle:", cause),
+      ),
+    ),
+  )
+}
+
+/**
  * Stops the service on SIGINT or SIGTERM, and returns the same shutdown for
  * other reasons to stop it. Only the first request runs: it stops listening,
  * the queue, and HTTP, gives runs the grace budget, and exits with `code`.
@@ -228,6 +244,7 @@ function installShutdown(
   listening: Scope.Closeable,
   work: ThreadWork,
   jobs: JobStore,
+  runtime: ModelRuntime,
 ): (reason: string, code: number) => Effect.Effect<void> {
   let shuttingDown = false
   const shutdown = (reason: string, code: number) =>
@@ -263,6 +280,11 @@ function installShutdown(
       // A deadline does not interrupt writes. Keep their journal open until the
       // process exits; closing it under an active tool would lose its outcome.
       if (work.queue.size === 0) jobs.close()
+      yield* withDeadline(
+        settleCredentialsEffect(runtime),
+        deadline,
+        "[shutdown] credential writes did not settle in time",
+      )
       console.log("[shutdown] bye")
       process.exit(code)
     }).pipe(

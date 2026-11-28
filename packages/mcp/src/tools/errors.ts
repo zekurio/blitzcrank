@@ -34,12 +34,10 @@ export function requireRecord(
   request: Effect.Effect<JsonValue | undefined, JsonRequestError>,
 ): Effect.Effect<JsonObject, ToolFailure> {
   return request.pipe(
-    Effect.catchTag(
-      "HttpError",
-      (error): Effect.Effect<never, ToolFailure> =>
-        error.status === 404
-          ? toolFail(`${service} has no ${what}`)
-          : Effect.fail(error),
+    Effect.catchTag("HttpError", (error): Effect.Effect<never, ToolFailure> =>
+      error.status === 404
+        ? toolFail(`${service} has no ${what}`)
+        : Effect.fail(error),
     ),
     Effect.flatMap((value) =>
       isJsonObject(value)

@@ -78,9 +78,9 @@ export function verifyDeleted(
   label: string,
 ): Effect.Effect<JsonValue, JsonRequestError> {
   return arrRequest(arr, path).pipe(
-    Effect.map(
-      (): JsonValue => ({ warning: `${label} still present after delete` }),
-    ),
+    Effect.map((): JsonValue => ({
+      warning: `${label} still present after delete`,
+    })),
     Effect.catchTag("HttpError", (error) =>
       error.status === 404
         ? Effect.succeed({ confirmed: `${label} no longer present (HTTP 404)` })

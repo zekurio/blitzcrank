@@ -77,7 +77,9 @@ For stream/playback reports, load `media-probe`. Probe the paths the services
 report: the movie file's path, the queue item's output path, the completed SAB
 job's storage path, or a history record's dropped or imported path. Inspect
 Matinee's tracks. Arr `languages` parse release names, not actual streams.
-`MULTi`, `DL`, and `GERMAN` do not justify searches or deletions.
+`MULTi`, `DL`, and `GERMAN` do not justify searches or deletions. A probe with
+`anvilProcessed` is a file Anvil converted: load `anvil` before you read its
+bitrate, HDR, or tracks as release defects.
 
 ## Writes
 
@@ -119,7 +121,9 @@ For stalls, diagnose mapping, permissions, space, locks, category, naming, and
 recognized-video failures. Read `radarr_download_clients` for the category
 Radarr hands the client and the path mappings, `radarr_disk_space` for space,
 and `radarr_health` for what Radarr itself reports. Allow download,
-verification, repair, and unpack work to finish before retrying. If Radarr
+verification, repair, and unpack work to finish before retrying. A completed
+download whose `outputPath` does not exist yet is usually waiting on Anvil:
+load `anvil` before changing anything. If Radarr
 cannot see an existing file, check runtime path visibility and naming. Call
 `radarr_run_command` with `RefreshMovie` and inspect rejections before
 duplicating it. It also runs `RescanMovie` and `RefreshMonitoredDownloads`.
@@ -184,7 +188,9 @@ Once the evidence holds, replace the file without asking again.
 If files disappeared, read `radarr_history` with `pageSize: 100` filtered by
 `eventType: "movieFileDeleted"`. The server takes the event name, not
 Radarr's number.
-Clustered `MissingFromDisk` events indicate infrastructure, not a bad release.
+Clustered `MissingFromDisk` events indicate infrastructure, not a bad release,
+unless each file came back as `.mkv` under the same name: that is Anvil
+replacing files in place.
 Call `radarr_delete_blocklist_entry` with the `blocklistId` only with a clear
 identity match.
 
@@ -198,8 +204,9 @@ written. Import only candidates mapped to that queued movie and download,
 with acceptable quality/language evidence. Reject wrong targets, samples,
 missing paths, permission or duplicate conflicts, unwanted language, and low
 score/cutoff. Never import during downloader post-processing or while files
-are locked/changing. Resolve every rejection before importing: the import does
-not wait for you to read its warnings.
+are locked/changing, and never import from SAB's storage path around Anvil.
+Resolve every rejection before importing: the import does not wait for you to
+read its warnings.
 
 Call `radarr_manual_import` with `importMode: "auto"` and `files`, each a
 candidate `path` and its `movieId`. Pass the `folder` or `downloadId` the

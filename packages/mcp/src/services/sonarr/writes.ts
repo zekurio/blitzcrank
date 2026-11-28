@@ -201,13 +201,11 @@ export function sonarrActions(arr: Arr) {
           return {
             state: null,
             summary: `Set monitored=${params.monitored} on ${changing.length} episode(s)`,
-            effects: changing.map(
-              (episode): WriteEffect => ({
-                kind: "update",
-                target: `episode ${String(episode.id)} (${episodeLabel(episode)}) monitored`,
-                detail: `${String(episode.monitored)} -> ${params.monitored}`,
-              }),
-            ),
+            effects: changing.map((episode): WriteEffect => ({
+              kind: "update",
+              target: `episode ${String(episode.id)} (${episodeLabel(episode)}) monitored`,
+              detail: `${String(episode.monitored)} -> ${params.monitored}`,
+            })),
             warnings:
               changing.length < episodes.length
                 ? [
@@ -294,11 +292,9 @@ export function sonarrActions(arr: Arr) {
         arrRequest(arr, `/api/v3/episodefile/${params.episodeFileId}`, {
           method: "DELETE",
         }).pipe(
-          Effect.map(
-            (): JsonValue => ({
-              deleted: `episode file ${params.episodeFileId}`,
-            }),
-          ),
+          Effect.map((): JsonValue => ({
+            deleted: `episode file ${params.episodeFileId}`,
+          })),
         ),
       verify: (params) =>
         verifyDeleted(

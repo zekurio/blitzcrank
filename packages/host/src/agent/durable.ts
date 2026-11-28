@@ -2,8 +2,8 @@ import { createHash } from "node:crypto"
 import { mkdir, realpath } from "node:fs/promises"
 import path from "node:path"
 
-import { copyJson, type JsonValue } from "@earendil-works/chord"
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context"
+import { copyJson, type JsonValue } from "@earendil-works/chord/json"
 import {
   AgentDoc,
   AssistantEntry,
@@ -70,6 +70,8 @@ export const DurableRunDoc = defineDocFamily({
     >,
     failure: "",
   }),
+  // Small and rewritten per call: deltas, never a stored base.
+  checkpointWhen: () => false,
 })
 
 export async function openDurableStorage(file: string | undefined) {
@@ -295,7 +297,7 @@ export async function runDurableTurn(
         replaySafe: tool.replay === "safe",
       })
       // The host does not cancel the invocation until write and read-back end.
-      const result: ToolExecutionResult = await tool
+      const returned = await tool
         .execute(args, api, invocation)
         .then(undefined, (cause: unknown) => {
           // The service answered, so nothing is uncertain: hand the error to
@@ -324,6 +326,11 @@ export async function runDurableTurn(
           )
           throw cause
         })
+      // No host or server tool parks. A park would be journaled as a result,
+      // so it stops the call, uncertain unless the tool is replay-safe.
+      if (returned.kind !== undefined)
+        throw new Error(`${tool.name} parked, which the host does not support`)
+      const result: ToolExecutionResult = returned
       await api.commit(async (tx) => {
         const run = await tx.doc(DurableRunDoc, opts.requestId, policy)
         run.operations[String(api.taskId)]!.result = JSON.stringify(
@@ -581,7 +588,7 @@ export async function runDurableTurn(
 }
 
 function errorResult(text: string): ToolExecutionResult {
-  return { content: [{ type: "text", text }], isError: true }
+  return { output: [{ type: "text", text }], isError: true }
 }
 
 /**

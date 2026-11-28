@@ -130,14 +130,12 @@ export function defineWrites(
         checkParams(name, schema, args).pipe(
           Effect.flatMap((params) => spec.resolve(params, signal)),
           withDeadline(name, RESOLVE_TIMEOUT_MS),
-          Effect.map(
-            (resolved): JsonObject => ({
-              tool: name,
-              summary: resolved.summary,
-              effects: resolved.effects,
-              warnings: resolved.warnings,
-            }),
-          ),
+          Effect.map((resolved): JsonObject => ({
+            tool: name,
+            summary: resolved.summary,
+            effects: resolved.effects,
+            warnings: resolved.warnings,
+          })),
         ),
       execute: (args, signal) =>
         Effect.gen(function* () {
@@ -218,11 +216,9 @@ function writeAndVerify(
         orElse: () =>
           Effect.fail(new HttpTimeoutError({ timeoutMs: VERIFY_TIMEOUT_MS })),
       }),
-      Effect.map(
-        (verification): JsonObject => ({
-          verification: bounded(verification),
-        }),
-      ),
+      Effect.map((verification): JsonObject => ({
+        verification: bounded(verification),
+      })),
       Effect.catchCause((cause) =>
         Effect.succeed<JsonObject>({
           verificationError: failureMessage(Cause.squash(cause)),
