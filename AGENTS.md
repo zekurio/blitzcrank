@@ -18,7 +18,7 @@ is the whole interface between them.
 ## Development
 
 - Use Node 24 and pnpm, not npm, Yarn, or Bun. Run commands inside
-  `devenv shell`, for example `devenv shell -- pnpm verify`.
+  `nix develop`, for example `nix develop -c pnpm verify`.
 - Run `pnpm verify` before completing code changes. There is no test suite.
 - Config is env-only. Document host and gateway knobs in
   `packages/host/.env.example` and server knobs in `packages/mcp/README.md`.

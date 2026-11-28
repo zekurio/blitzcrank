@@ -1,9 +1,9 @@
 # Develop locally
 
 The repository is a pnpm workspace with two packages, `packages/host` and
-`packages/mcp`. [devenv](https://devenv.sh) supplies Node 24, pnpm 11,
-ffmpeg, and ffprobe. Without devenv, install those yourself. The flake builds
-the deployment packages and isn't needed for development.
+`packages/mcp`. The flake's dev shell (`nix develop`) supplies Node 24,
+pnpm 11, ffmpeg, and ffprobe. Without Nix, install those yourself. The flake
+also builds the deployment packages.
 
 ## Run both processes
 
@@ -14,7 +14,7 @@ connects to it at the start of every run.
 The server:
 
 ```sh
-devenv shell
+nix develop
 pnpm install --frozen-lockfile
 cd packages/mcp
 # Write .env with BLITZCRANK_MCP_TOKEN and the service URLs and API keys.
@@ -25,7 +25,7 @@ pnpm exec tsx watch --env-file=.env src/cli.ts
 The host:
 
 ```sh
-devenv shell
+nix develop
 cd packages/host
 cp .env.example .env
 # Fill in the three models, the FLUXER_* settings, the same
@@ -42,7 +42,7 @@ or the host won't find the credentials.
 
 ## Root scripts
 
-With direnv, `direnv allow` activates the devenv shell when you `cd` into the
+With direnv, `direnv allow` activates the flake dev shell when you `cd` into the
 repository. Nothing loads `.env` for you.
 
 The root scripts `pnpm dev`, `pnpm dev:mcp`, `pnpm start`, `pnpm start:mcp`,
@@ -55,8 +55,8 @@ For a compiled run, `pnpm build` at the root, then
 ## Checks
 
 ```sh
-devenv shell -- pnpm verify   # format, lint, typecheck
-devenv shell -- pnpm build
+nix develop -c pnpm verify   # format, lint, typecheck
+nix develop -c pnpm build
 nix flake check
 ```
 

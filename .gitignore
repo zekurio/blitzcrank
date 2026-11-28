@@ -7,9 +7,7 @@ dist/
 .env.*
 !.env.example
 
-# devenv / direnv
-.devenv*
-devenv.local.nix
+# direnv
 .direnv/
 
 # local Pi resources

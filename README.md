@@ -64,7 +64,7 @@ Work through these in order.
 | [Write review](docs/write-review.md)         | Which writes the gate model checks and what it holds  |
 | [Tools](docs/tools.md)                       | Host tools, media inspection, and optional web search |
 | [Logs and journals](docs/operations.md)      | Log records, SQLite journals, backups, health checks  |
-| [Develop locally](docs/development.md)       | devenv, running both processes, checks                |
+| [Develop locally](docs/development.md)       | Nix dev shell, running both processes, checks         |
 | [MCP server](packages/mcp/README.md)         | Server settings, Matinee permissions, write semantics |
 | [`.env.example`](packages/host/.env.example) | Every host and Fluxer setting                         |
 | [AGENTS.md](AGENTS.md)                       | Invariants and contribution rules                     |

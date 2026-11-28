@@ -35,6 +35,16 @@
         blitzcrank-mcp = self.packages.${pkgs.stdenv.hostPlatform.system}.blitzcrank-mcp;
       });
 
+      devShells = forAllSystems (pkgs: {
+        default = pkgs.mkShell {
+          packages = [
+            pkgs.nodejs_24
+            (pkgs.pnpm_11.override { nodejs-slim = pkgs.nodejs_24; })
+            pkgs.ffmpeg-headless
+          ];
+        };
+      });
+
       nixosModules = rec {
         blitzcrank =
           { pkgs, lib, ... }:
