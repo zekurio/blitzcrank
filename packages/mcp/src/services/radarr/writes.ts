@@ -2,10 +2,15 @@ import { Effect } from "effect"
 import { Type } from "typebox"
 
 import type { JsonValue } from "../../http.ts"
-import { isJsonObject, isNumber, objectField } from "../../json.ts"
+import {
+  isJsonObject,
+  isNumber,
+  objectField,
+  type JsonObject,
+} from "../../json.ts"
 import { toolFail } from "../../tools/errors.ts"
 import { action, type WriteEffect } from "../../tools/writes.ts"
-import { arrObject, arrRequest, type Arr } from "../arr/client.ts"
+import { arrObject, arrRequest, readQueue, type Arr } from "../arr/client.ts"
 import {
   postCommand,
   runCommandAction,
@@ -160,15 +165,27 @@ export function radarrActions(arr: Arr) {
             `movie file ${params.movieFileId}`,
             signal,
           )
-          const movie = isNumber(file.movieId)
-            ? yield* readMovie(arr, file.movieId, signal)
-            : undefined
+          const [movie, queue] = isNumber(file.movieId)
+            ? yield* Effect.all(
+                [
+                  readMovie(arr, file.movieId, signal),
+                  readQueue(arr, signal, file.movieId),
+                ],
+                { concurrency: "unbounded" },
+              )
+            : [undefined, undefined]
+          const queued = (queue?.records ?? []).filter(
+            (entry) =>
+              entry.movieId === file.movieId &&
+              String(entry.status ?? "").toLowerCase() !== "failed",
+          )
           const label = movie ? movieLabel(movie) : "an unknown movie"
+          const replacement = movieQueueDetail(queued)
           const path = String(file.path ?? `movie file ${params.movieFileId}`)
           const effect: WriteEffect = {
             kind: "delete",
             target: path,
-            detail: `${sizeText(file.size)}; the file of ${label}`,
+            detail: `${sizeText(file.size)}; the file of ${label}; ${replacement}`,
           }
           return {
             state: null,
@@ -275,4 +292,17 @@ export function radarrActions(arr: Arr) {
         name === "RefreshMovie" ? { movieIds: [id] } : { movieId: id },
     }),
   }
+}
+
+function movieQueueDetail(queued: readonly JsonObject[]): string {
+  if (queued.length === 0) return "no replacement queued"
+  const names = queued
+    .slice(0, 5)
+    .map(
+      (entry) =>
+        `${String(entry.title ?? `item ${String(entry.id ?? "")}`)} (${String(entry.status ?? "queued")})`,
+    )
+    .join(", ")
+  const extra = queued.length > 5 ? ` (+${queued.length - 5} more)` : ""
+  return `queued replacement: ${names}${extra}`
 }
