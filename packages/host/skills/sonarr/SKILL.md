@@ -8,7 +8,7 @@ description: Check TV availability and air dates. Diagnose and safely repair mis
 ## Identity and reads
 
 - Resolve the exact series and `tvdbId` (from Matinee or the report) to Sonarr's `seriesId`. Never substitute IMDb or anime metadata. Keep TVDB, series, episode, episode-file, queue, history, blocklist, and download IDs distinct. One file can cover several episodes. Correlate SAB jobs by `downloadId` (`nzo_id`).
-- `sonarr_lookup` does not prove tracking (`trackedSeriesId` shows when tracked). A `null` field means Sonarr did not send or could not parse it, never absent or zero. An empty `sonarr_health` list means no reported check, not proof all is well.
+- `sonarr_lookup` does not prove tracking; a tracked hit carries `trackedSeriesId` (use it directly as `seriesId`). All list reads (including `sonarr_history`) return `{ items }`, and `sonarr_calendar` items carry flat `seriesTitle`. A `null` field means Sonarr did not send or could not parse it, never absent or zero. An empty `sonarr_health` list means no reported check, not proof all is well.
 - For `sonarr_history`, follow `next` (`page`, `pageSize`, `pageOffset`) with the same filters; pass `pageOffset` only from `next`.
 - For `sonarr_calendar`, bound `start`/`end` and match IDs. Prefer `airDate`/`airDateUtc`; airing does not guarantee local availability.
 - `sonarr_releases` grabs nothing and caches one indexer search per target for 10 minutes (`searchAgeSeconds`; dropped on any write). Counts cover every hit while the listing is filtered and capped: narrow with `publishedAfter`, `titleContains`, `approvedOnly`, or `limit` before calling a release absent. Do not re-read a listing this thread already has.

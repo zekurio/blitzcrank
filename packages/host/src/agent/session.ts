@@ -130,19 +130,44 @@ const SKILLS_DIR = path.join(
 )
 
 /**
- * The deployment's skills, as the system prompt lists them. They ship with
- * the package and cannot change while the host runs, so they are read once.
+ * The deployment's skills, loaded once at startup and filtered per run to the
+ * services actually configured on the MCP server.
  */
-const SKILLS_PROMPT = formatSkillsForPrompt(
-  loadSkillsFromDir({ dir: SKILLS_DIR, source: "deployment" }).skills.map(
-    (skill) => ({
-      ...skill,
-      // Nix store paths change on rebuild. Skill locations are relative to
-      // the read tool's fixed deployment root.
-      filePath: path.relative(SKILLS_DIR, skill.filePath),
-    }),
-  ),
-)
+const DEPLOYMENT_SKILLS = loadSkillsFromDir({
+  dir: SKILLS_DIR,
+  source: "deployment",
+}).skills.map((skill) => ({
+  ...skill,
+  // Nix store paths change on rebuild. Skill locations are relative to
+  // the read tool's fixed deployment root.
+  filePath: path.relative(SKILLS_DIR, skill.filePath),
+}))
+
+function skillsPromptFor(opts: AgentTurnOptions): string {
+  if (opts.builtinRead === false) return ""
+  const names = new Set([
+    ...opts.tools.map((tool) => tool.name),
+    ...(opts.codemodeNamespaces ?? []).flatMap((ns) =>
+      ns.tools.map((tool) => tool.name),
+    ),
+  ])
+  const hasPrefix = (prefix: string) =>
+    [...names].some((name) => name.startsWith(prefix))
+  const relevant = DEPLOYMENT_SKILLS.filter((skill) => {
+    if (skill.name === "matinee") return hasPrefix("matinee_")
+    if (skill.name === "sonarr") return hasPrefix("sonarr_")
+    if (skill.name === "radarr") return hasPrefix("radarr_")
+    if (skill.name === "sabnzbd") return hasPrefix("sabnzbd_")
+    if (skill.name === "media-probe")
+      return names.has("media_probe") || names.has("media_frames")
+    if (skill.name === "anvil")
+      return (
+        hasPrefix("sonarr_") || hasPrefix("radarr_") || hasPrefix("sabnzbd_")
+      )
+    return true
+  })
+  return relevant.length > 0 ? formatSkillsForPrompt(relevant) : ""
+}
 
 /** Coding-agent supplies auth and discovery, never execution. */
 export function runAgentTurnEffect(
@@ -152,11 +177,13 @@ export function runAgentTurnEffect(
     const signal = opts.signal
       ? AbortSignal.any([opts.signal, interruption])
       : interruption
-    const skills = opts.builtinRead === false ? "" : SKILLS_PROMPT
+    const skills = skillsPromptFor(opts)
     const completion = runDurableTurn({
       ...opts,
       signal,
-      systemPrompt: `${opts.systemPrompt}\n${skills}`,
+      systemPrompt: skills
+        ? `${opts.systemPrompt}\n${skills}`
+        : opts.systemPrompt,
       skillsDir: SKILLS_DIR,
     }).then(
       (result) => resume(Effect.succeed(result)),

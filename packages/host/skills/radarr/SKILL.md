@@ -8,7 +8,7 @@ description: Check movie availability and release dates. Diagnose and safely rep
 ## Identity and reads
 
 - Resolve title/year and `tmdbId` (from Matinee or the report) to Radarr's `movieId`. Keep TMDB, movie, movie-file, queue, history, blocklist, and download IDs distinct. Correlate SAB jobs by `downloadId` (`nzo_id`).
-- `radarr_lookup` does not prove tracking (`trackedMovieId` shows when tracked). A `null` field means Radarr did not send or could not parse it, never absent or zero. An empty `radarr_health` list means no reported check, not proof all is well.
+- `radarr_lookup` does not prove tracking; a tracked hit carries `trackedMovieId` (use it directly as `movieId`). All list reads (including `radarr_history`) return `{ items }`. A `null` field means Radarr did not send or could not parse it, never absent or zero. An empty `radarr_health` list means no reported check, not proof all is well.
 - For `radarr_history`, follow `next` (`page`, `pageSize`, `pageOffset`) with the same filters; pass `pageOffset` only from `next`.
 - For `radarr_calendar`, bound `start`/`end` and match `movieId`. Distinguish `inCinemas`, `digitalRelease`, and `physicalRelease`; state uncertainty.
 - `radarr_releases` grabs nothing and caches one indexer search per movie for 10 minutes (`searchAgeSeconds`; dropped on any write). Counts cover every hit while the listing is filtered and capped: narrow with `publishedAfter`, `titleContains`, `approvedOnly`, or `limit` before calling a release absent. Do not re-read a listing this thread already has.

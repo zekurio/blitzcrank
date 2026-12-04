@@ -41,7 +41,8 @@ anything the model wrote.
 
 ## What it allows and holds
 
-It decides all writes from one model response in one request.
+It decides concurrent writes from one batch (such as a `Promise.all` inside
+`codemode`) in one request.
 
 It allows fixes on the reported media, such as replacing files that lack the
 subtitles someone asked about. It holds:

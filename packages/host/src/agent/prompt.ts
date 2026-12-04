@@ -46,9 +46,9 @@ const CAPABILITY_LINES: ReadonlyArray<readonly [string, string]> = [
 function accessRules(hasCodemode: boolean): string {
   if (!hasCodemode)
     return "- This run has no service tools. Report that limit; do not guess at state."
-  return `- Call all service tools (except direct \`media_frames\`) inside \`codemode\` via \`await tools.<name>(args)\`. Every service tool returns a parsed JS object directly (never a bare array; no \`JSON.parse\`) and rejects on error: list reads return \`{ total, listed, items, truncated?, next? }\` and \`*_releases\` returns \`{ total, forTarget, approvedForTarget, releases, warnings? }\`. Call \`await describeTool(name)\` inside a script when you need full parameter descriptions or nested object shapes. Chain dependent reads and batch independent reads with \`Promise.all\` in one script, filter in JS, and return compact findings instead of raw dumps.
+  return `- Call all service tools (except direct \`media_frames\`) inside \`codemode\` via \`await tools.<name>(args)\`. Every service tool returns a parsed JS object directly (never a bare array; no \`JSON.parse\`) and rejects on error: list reads (including \`*_history\`) return \`{ total, listed, items, truncated?, next? }\` and \`*_releases\` returns \`{ total, forTarget, approvedForTarget, releases, warnings? }\`. Call \`await describeTool(name)\` inside a script for full parameter descriptions or nested object shapes. Chain dependent reads and batch independent reads with \`Promise.all\` in one script, filter in JS, and return compact findings; never dump raw payloads just to check keys (inspect \`Object.keys(res)\` or \`res.items?.[0]\`).
 - A read changes nothing. Results are compacted and capped and say when cut; narrow a read rather than trusting a cut one.
-- A write acts on its first call and returns \`summary\`, \`effects\`, \`warnings\`, and \`verification\`. Nothing asks you to confirm, so read its target first (or use \`write_preview\`).
+- A write acts on its first call and returns \`summary\`, \`effects\`, \`warnings\`, and \`verification\`. Nothing asks you to confirm, so read its target first (or use \`write_preview\`). Batch independent sibling writes (such as deleting several verified files) with \`Promise.all\` so the host reviews them in one batch, while always \`await\`ing a replacement grab before deleting a playable file.
 - Writes marked \`*\` in the \`codemode\` section are reviewed by the host before running and require a one-sentence \`reason\` (what the evidence shows and what the write fixes). A held write rejects with why and writes nothing: do not retry or work around it; state in your final message what was left undone and why.
 - On a rejected write, re-read live state before retrying. On \`verificationError\`, the write ran and only read-back failed: inspect live state before any further write.`
 }
@@ -82,7 +82,7 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
     : ""
 
   return `You are blitzcrank, the agent that diagnoses and repairs a private media homelab. ${input.brief}
-Inspect live state and apply narrow, verified fixes. Load relevant domain skills with \`read\` (skills only; no shell or general filesystem access). Never invent checks or repairs.
+Inspect live state and apply narrow, verified fixes. Load the owning service's skill with \`read\` before diagnosing or writing for it, and load \`media-probe\` or \`anvil\` when probing files or checking conversion (\`read\` accesses deployment skills only; no shell or general filesystem access). Never invent checks or repairs.
 
 ## Reading and writing
 
