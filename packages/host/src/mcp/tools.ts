@@ -1,3 +1,4 @@
+import type { JsonValue } from "@earendil-works/chord/json"
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable"
 import {
   toLlmContent,
@@ -5,6 +6,7 @@ import {
   type LlmContent,
   type Tool,
 } from "@earendil-works/pi-mcp"
+import { Effect } from "effect"
 import { Type } from "typebox"
 
 import { toText } from "../tools/common.ts"
@@ -13,11 +15,33 @@ import type { McpConnection } from "./client.ts"
 /** What one result may show the model, whatever the server sent. */
 const MAX_IMAGES = 6
 
+/** Image-returning tool stays direct: codemode strips image blocks from schema-less tools. */
+const DIRECT_TOOLS: ReadonlySet<string> = new Set(["media_frames"])
+
 /**
  * The argument the host adds to every write it reviews, for the review
  * alone. The server never sees it.
  */
 export const REASON_PARAM = "reason"
+
+const OBJECT_SCHEMA = Type.Unsafe<Record<string, JsonValue>>({
+  type: "object",
+})
+
+export interface McpNamespace {
+  name: string
+  description: string
+  tools: ToolRegistration[]
+}
+
+export interface BuiltMcpTools {
+  /** Tools the model calls directly, such as `media_frames`. */
+  direct: ToolRegistration[]
+  /** Server tools callable inside `codemode`, grouped by service prefix. */
+  namespaces: McpNamespace[]
+  /** Every server tool name, sorted, for capability checks. */
+  allNames: string[]
+}
 
 /**
  * Whether the host reviews a server tool's calls before they run: every
@@ -32,16 +56,48 @@ export function reviewsTool(tool: Tool): boolean {
 }
 
 /**
- * One Durable tool per server tool. Sorted by name so the Durable policy
- * fingerprint does not depend on the order the server lists them in.
+ * Wraps every server tool as a Durable tool. Image-returning tools stay
+ * directly callable by the model; all others are script-callable via
+ * `codemode`, grouped into compact per-service namespaces. Sorted by name so
+ * the Durable policy fingerprint does not depend on server listing order.
  */
 export function buildMcpTools(
   connection: McpConnection,
   viewsImages: boolean,
-): ToolRegistration[] {
-  return connection.tools
-    .toSorted((a, b) => a.name.localeCompare(b.name))
-    .map((tool) => mcpTool(connection, tool, viewsImages))
+): BuiltMcpTools {
+  const sorted = connection.tools.toSorted((a, b) =>
+    a.name.localeCompare(b.name),
+  )
+  const direct: ToolRegistration[] = []
+  const grouped = new Map<
+    string,
+    { raw: Tool[]; registered: ToolRegistration[] }
+  >()
+  for (const tool of sorted) {
+    const isDirect = DIRECT_TOOLS.has(tool.name)
+    const registered = mcpTool(connection, tool, viewsImages, isDirect)
+    if (isDirect) {
+      direct.push(registered)
+      continue
+    }
+    const group = tool.name.split("_", 1)[0] ?? tool.name
+    const bucket = grouped.get(group) ?? { raw: [], registered: [] }
+    bucket.raw.push(tool)
+    bucket.registered.push(registered)
+    grouped.set(group, bucket)
+  }
+  const namespaces: McpNamespace[] = [...grouped.entries()]
+    .toSorted(([a], [b]) => a.localeCompare(b))
+    .map(([name, bucket]) => ({
+      name,
+      description: namespaceDescription(bucket.raw),
+      tools: bucket.registered,
+    }))
+  return {
+    direct,
+    namespaces,
+    allNames: sorted.map((tool) => tool.name),
+  }
 }
 
 /**
@@ -53,6 +109,7 @@ function mcpTool(
   connection: McpConnection,
   tool: Tool,
   viewsImages: boolean,
+  isDirect: boolean,
 ): ToolRegistration {
   const readOnly = tool.annotations?.readOnlyHint === true
   const reviewed = reviewsTool(tool)
@@ -69,7 +126,10 @@ function mcpTool(
   return defineTool({
     name: tool.name,
     description: tool.description ?? tool.name,
+    callers: isDirect ? ["model"] : ["tools"],
+    executionMode: readOnly ? "parallel" : "sequential",
     ...(readOnly ? { replay: "safe" as const } : {}),
+    ...(isDirect ? {} : { structuredOutputSchema: OBJECT_SCHEMA }),
     // Providers require an object schema, and some reject one without
     // `properties`.
     parameters: Type.Unsafe<Record<string, unknown>>({
@@ -106,12 +166,71 @@ function mcpTool(
           : args,
         context.abortSignal,
       )
+      const output = modelContent(result, viewsImages)
+      const isError = result.isError === true
+      if (isDirect || isError) return { output, isError }
+      const text = output
+        .flatMap((block) => (block.type === "text" ? [block.text] : []))
+        .join("\n")
       return {
-        output: modelContent(result, viewsImages),
-        isError: result.isError === true,
+        output,
+        structuredOutput: parseStructuredObject(text),
+        isError: false,
       }
     },
   })
+}
+
+function parseStructuredObject(text: string): Record<string, JsonValue> {
+  const parsed = Effect.runSync(
+    Effect.try(() => JSON.parse(text) as JsonValue).pipe(
+      Effect.catch(() => Effect.succeed<JsonValue | undefined>(undefined)),
+    ),
+  )
+  return isRecord(parsed) ? (parsed as Record<string, JsonValue>) : { text }
+}
+
+function namespaceDescription(tools: readonly Tool[]): string {
+  const reads = tools.filter((tool) => tool.annotations?.readOnlyHint === true)
+  const writes = tools.filter((tool) => tool.annotations?.readOnlyHint !== true)
+  const lines: string[] = []
+  if (reads.length > 0)
+    lines.push(`Reads: ${reads.map(formatSignature).join(", ")}`)
+  if (writes.length > 0)
+    lines.push(`Writes: ${writes.map(formatSignature).join(", ")}`)
+  return lines.join("\n")
+}
+
+function formatSignature(tool: Tool): string {
+  const reviewed = reviewsTool(tool)
+  const schema = tool.inputSchema
+  const properties = isRecord(schema.properties) ? schema.properties : {}
+  const required = new Set<string>(
+    Array.isArray(schema.required)
+      ? schema.required.filter(
+          (item): item is string => typeof item === "string",
+        )
+      : [],
+  )
+  const fields = Object.entries(properties).map(([key, prop]) =>
+    formatParam(key, prop, required.has(key)),
+  )
+  if (reviewed) fields.push(REASON_PARAM)
+  const args = fields.length > 0 ? `{ ${fields.join(", ")} }` : "{}"
+  return `${tool.name}${reviewed ? "*" : ""}(${args})`
+}
+
+function formatParam(key: string, prop: unknown, required: boolean): string {
+  const name = required ? key : `${key}?`
+  if (!isRecord(prop) || !Array.isArray(prop.enum)) return name
+  if (
+    prop.enum.length === 0 ||
+    prop.enum.length > 5 ||
+    !prop.enum.every((value) => typeof value === "string")
+  )
+    return name
+  const values = prop.enum.map((value) => JSON.stringify(value)).join("|")
+  return values.length <= 72 ? `${name}: ${values}` : name
 }
 
 function modelContent(

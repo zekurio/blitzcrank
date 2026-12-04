@@ -56,7 +56,8 @@ the runner's tool allowlist, or which server tools a run gets.
 - The host holds no media mounts and no service credential beyond what a
   gateway needs to reach its own platform. Never enable `bash`, `edit`, or
   `write` in the runner.
-- Every run gets every server tool, unloaded until `tool_search` loads it.
+- Every run gets every server tool: `media_frames` directly (for vision models)
+  and all others inside `codemode` grouped by service namespace.
 - The gate model reviews every server write not marked
   `destructiveHint: false` before it is journaled. It sees the conversation,
   the pending calls with the agent's `reason`, and `write_preview`, never

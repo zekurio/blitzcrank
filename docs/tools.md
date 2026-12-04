@@ -1,9 +1,12 @@
 # Tools
 
 A run gets two kinds of tools. Host tools are defined in `packages/host` and
-can be called straight away. Server tools come from the MCP server's tool list
-and start unloaded. The agent loads the ones it needs with `tool_search`,
-which keeps their schemas out of the prompt until then.
+can be called straight away. Server tools come from the MCP server's tool list.
+Except for `media_frames` (called directly so image blocks reach vision models),
+all server tools are exposed inside Pi Durable's `codemode` QuickJS sandbox,
+grouped by service namespace. Compact parameter signatures are listed in the
+`codemode` system prompt section, keeping full JSON schemas and intermediate
+read payloads out of the model's context.
 
 Every run gets every server tool the server lists. Which tools exist depends
 only on how the server is configured.
@@ -12,7 +15,7 @@ only on how the server is configured.
 
 | Tool                    | What it does                                                       |
 | ----------------------- | ------------------------------------------------------------------ |
-| `tool_search`           | Loads server tools by exact name or keyword                        |
+| `codemode`              | Runs QuickJS scripts that call MCP server tools as `tools.<name>`  |
 | `thread_history_search` | Searches text from other threads blitzcrank handled, as leads only |
 | `web_search`            | Searches the web through Firecrawl, when [enabled](#web-search)    |
 | `web_extract`           | Reads a web page through Firecrawl, when enabled                   |

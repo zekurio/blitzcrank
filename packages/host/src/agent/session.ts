@@ -10,6 +10,7 @@ import type { ToolRegistration } from "@earendil-works/pi-durable"
 import { Effect } from "effect"
 
 import { SIGNATURE_PREFIX } from "../gateway.ts"
+import type { McpNamespace } from "../mcp/tools.ts"
 import { parseModelSpec } from "./durable-model.ts"
 import { runDurableTurn } from "./durable.ts"
 import { SdkError } from "./effect.ts"
@@ -92,10 +93,9 @@ export interface AgentTurnOptions {
   systemPrompt: string
   tools: ToolRegistration[]
   /**
-   * Names in `tools` the conversation does not offer until a tool result
-   * loads them with `control.addTools`.
+   * Server tools exposed inside `codemode`, grouped by service namespace.
    */
-  loadableTools?: readonly string[] | undefined
+  codemodeNamespaces?: readonly McpNamespace[] | undefined
   prompt: string
   storageFile: string | undefined
   requestId: string
