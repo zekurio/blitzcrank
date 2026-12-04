@@ -11,7 +11,7 @@ echo '{"thread":"t1","text":"Crystal Lake ist ab Episode 6 falsch"}' |
 
 ```jsonl
 {"type":"run.started","runId":"36cef7c0-…","thread":"t1"}
-{"type":"step","tool":"tool_search","write":false}
+{"type":"step","tool":"codemode","write":false}
 {"type":"step","tool":"sonarr_episodes","write":false}
 {"type":"reply","text":"…"}
 {"type":"usage","inputTokens":21400,"outputTokens":800,"costUsd":0.08}

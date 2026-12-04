@@ -165,7 +165,7 @@ const SERVICES = new Map([
 ])
 
 // Tools that reach no service, by name. A renamed tool loses its line until
-// it is renamed here too. `tool_search` only loads tools and has none.
+// it is renamed here too. `codemode` is silent; inner service calls emit steps.
 const STEPS_DE = new Map([
   ["media_probe", "🎞️ Blitzcrank untersucht die Datei …"],
   ["media_frames", "🎞️ Blitzcrank sieht sich Standbilder an …"],

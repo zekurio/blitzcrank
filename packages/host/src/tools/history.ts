@@ -177,6 +177,7 @@ export function buildHistoryTool(
 ): ToolRegistration {
   return defineTool({
     name: "thread_history_search",
+    callers: ["model"],
     replay: "safe",
     description:
       "Search bounded user/assistant text from conversations blitzcrank handled in OTHER threads. " +

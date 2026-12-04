@@ -112,6 +112,12 @@ export class ThreadRunner {
           sessionFileRef,
         })
         const tools = [...runTools.tools, ...web.tools]
+        const toolNames = [
+          ...new Set([
+            ...tools.map((tool) => tool.name),
+            ...runTools.serverToolNames,
+          ]),
+        ]
 
         const prompt = yield* this.jobs.actionEffect(
           runId,
@@ -126,10 +132,11 @@ export class ThreadRunner {
             brief: channel.brief,
             language: this.config.language,
             web: { search: web.searchTool, extract: web.extractTool },
-            toolNames: tools.map((tool) => tool.name),
+            toolNames,
+            hasCodemode: runTools.codemodeNamespaces.length > 0,
           }),
           tools,
-          loadableTools: runTools.loadable,
+          codemodeNamespaces: runTools.codemodeNamespaces,
           prompt,
           storageFile,
           requestId: runId,

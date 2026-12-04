@@ -4,8 +4,8 @@ import path from "node:path"
 
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context"
 import { copyJson, type JsonValue } from "@earendil-works/chord/json"
+import { CodemodeSandbox } from "@earendil-works/pi-codemode"
 import {
-  AgentDoc,
   AssistantEntry,
   createRegistry,
   defineDocFamily,
@@ -20,11 +20,17 @@ import {
   type Cursor,
   type EntryId,
   type EntryRecord,
+  type Extension,
   type HookApi,
+  type TaskId,
   type ToolExecutionApi,
   type ToolExecutionResult,
   type ToolRegistration,
 } from "@earendil-works/pi-durable"
+import {
+  CODEMODE_TOOL_NAME,
+  createCodemodeExtension,
+} from "@earendil-works/pi-durable/codemode"
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node"
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite"
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node"
@@ -82,10 +88,15 @@ export async function openDurableStorage(file: string | undefined) {
   return SqliteStorage.open(database)
 }
 
+/** Ceiling for a single codemode script run (covers slow release searches). */
+const CODEMODE_TIMEOUT_MS = 180_000
+/** Nested task depth limit when walking back to the issuing assistant turn. */
+const MAX_NESTED_DEPTH = 4
+
 export function durablePolicyFingerprint(
   opts: Pick<
     AgentTurnOptions,
-    "modelSpec" | "systemPrompt" | "prompt" | "loadableTools"
+    "modelSpec" | "systemPrompt" | "prompt" | "codemodeNamespaces"
   >,
   tools: readonly ToolRegistration[],
 ) {
@@ -95,13 +106,16 @@ export function durablePolicyFingerprint(
         model: opts.modelSpec,
         systemPrompt: opts.systemPrompt,
         prompt: opts.prompt,
-        // Loadable tools are registered tools, so each is listed here too.
+        namespaces: (opts.codemodeNamespaces ?? []).map((ns) => ({
+          name: ns.name,
+          description: ns.description,
+        })),
         tools: tools.map((tool) => ({
           name: tool.name,
           description: tool.description,
           parameters: tool.parameters,
           replay: tool.replay ?? "unsafe",
-          loadable: opts.loadableTools?.includes(tool.name) === true,
+          callers: tool.callers ?? ["model", "tools"],
         })),
       }),
     )
@@ -116,6 +130,8 @@ export async function runDurableTurn(
   const nativeRead = createReadTool()
   const read = {
     ...nativeRead,
+    description: "Read one deployment skill file listed in the system prompt.",
+    callers: ["model"] as const,
     replay: "safe" as const,
     async execute(
       args: Parameters<typeof nativeRead.execute>[0],
@@ -129,10 +145,28 @@ export async function runDurableTurn(
       return nativeRead.execute({ ...args, path: target }, api, invocation)
     },
   }
-  const tools = [...opts.tools, ...(opts.builtinRead === false ? [] : [read])]
-  if (new Set(tools.map((tool) => tool.name)).size !== tools.length)
+  const directTools = [
+    ...opts.tools,
+    ...(opts.builtinRead === false ? [] : [read]),
+  ]
+  const namespaces = (opts.codemodeNamespaces ?? []).filter(
+    (ns) => ns.tools.length > 0,
+  )
+  const sandbox =
+    namespaces.length > 0
+      ? new CodemodeSandbox({ timeoutMs: CODEMODE_TIMEOUT_MS })
+      : undefined
+  const rawCodemode = sandbox
+    ? createCodemodeExtension({ sandbox, models: false, inlineBudget: 0 })
+    : undefined
+  const allTools: ToolRegistration[] = [
+    ...directTools,
+    ...(rawCodemode?.tools ?? []),
+    ...namespaces.flatMap((ns) => ns.tools),
+  ]
+  if (new Set(allTools.map((tool) => tool.name)).size !== allTools.length)
     throw new Error("duplicate trusted tool registration")
-  const policy = durablePolicyFingerprint(opts, tools)
+  const policy = durablePolicyFingerprint(opts, allTools)
   const storage = await openDurableStorage(opts.storageFile)
   let harness: Harness | undefined
   let stopping = opts.signal?.aborted ?? false
@@ -172,27 +206,41 @@ export async function runDurableTurn(
     return undefined
   }
 
-  /** The assistant response a tool call came in. */
+  /** The assistant response a tool call (direct or nested in codemode) came in. */
   async function roundOf(api: HookApi | ToolExecutionApi) {
-    const task = await harness!.getTask(api.taskId, context)
-    const assistant =
-      task &&
-      task.input !== null &&
-      typeof task.input === "object" &&
-      !Array.isArray(task.input) &&
-      typeof task.input.assistant === "number"
-        ? await storage.entry(task.input.assistant as EntryId, context)
-        : undefined
-    const message = assistant?.entry.model?.[0]
-    if (assistant === undefined || message?.role !== "assistant")
+    let current = await harness!.getTask(api.taskId, context)
+    for (let depth = 0; depth < MAX_NESTED_DEPTH && current; depth += 1) {
+      const input = current.input
+      if (
+        input !== null &&
+        typeof input === "object" &&
+        !Array.isArray(input)
+      ) {
+        if (typeof input.assistant === "number") {
+          const assistant = await storage.entry(
+            input.assistant as EntryId,
+            context,
+          )
+          const message = assistant?.entry.model?.[0]
+          if (assistant === undefined || message?.role !== "assistant")
+            return undefined
+          return { entry: assistant.entry, message, nested: depth > 0 }
+        }
+        if (typeof input.parent === "number") {
+          current = await harness!.getTask(input.parent as TaskId, context)
+          continue
+        }
+      }
       return undefined
-    return { entry: assistant.entry, message }
+    }
+    return undefined
   }
 
   /**
-   * Asks the review about one call, with every call of its response and the
-   * conversation as the transcript has it. A review that fails holds the
-   * call: nothing unreviewed runs.
+   * Asks the review about one call, with every call of its response (or just
+   * this call when invoked inside codemode) and the conversation as the
+   * transcript has it. A review that fails holds the call: nothing unreviewed
+   * runs.
    */
   async function reviewCall(
     review: WriteReview,
@@ -202,11 +250,6 @@ export async function runDurableTurn(
   ): Promise<string | undefined> {
     const round = await roundOf(api)
     if (round === undefined) return "Missing tool-round authority"
-    const calls = round.message.content.flatMap((block): PendingCall[] =>
-      block.type === "toolCall"
-        ? [{ id: block.id, tool: block.name, arguments: block.arguments }]
-        : [],
-    )
     // SAFETY: Durable checked the arguments against the tool's object
     // schema before it called this.
     const call: PendingCall = {
@@ -217,6 +260,13 @@ export async function runDurableTurn(
           ? (args as Record<string, unknown>)
           : {},
     }
+    const calls = round.nested
+      ? [call]
+      : round.message.content.flatMap((block): PendingCall[] =>
+          block.type === "toolCall"
+            ? [{ id: block.id, tool: block.name, arguments: block.arguments }]
+            : [],
+        )
     const turns = await conversationTurns(
       storage,
       round.entry.conversationId,
@@ -277,7 +327,11 @@ export async function runDurableTurn(
     // Before the start is journaled: a listener that throws stops the call
     // with nothing recorded, so it can never leave a write uncertain.
     opts.onToolStep?.({ tool: tool.name, write: tool.replay !== "safe" })
-    active += 1
+    // Track leaf tools (including nested writes inside codemode), not the
+    // outer codemode container itself: an abort can stop JS computation right
+    // away while still letting an in-flight write finish its read-back.
+    const tracked = tool.name !== CODEMODE_TOOL_NAME
+    if (tracked) active += 1
     const started = performance.now()
     try {
       await api.commit(async (tx) => {
@@ -353,17 +407,24 @@ export async function runDurableTurn(
       )
       return result
     } finally {
-      active -= 1
-      if (active === 0) releaseActive?.()
+      if (tracked) {
+        active -= 1
+        if (active === 0) releaseActive?.()
+      }
     }
   }
 
+  const wrapTool = (tool: ToolRegistration): ToolRegistration => ({
+    ...tool,
+    executionMode:
+      tool.executionMode ??
+      (tool.replay === "safe" ? "parallel" : "sequential"),
+    execute: (args, api, invocation) => execute(tool, args, api, invocation),
+  })
+
   const extension = defineExtension({
     name: "blitzcrank",
-    tools: tools.map((tool) => ({
-      ...tool,
-      execute: (args, api, invocation) => execute(tool, args, api, invocation),
-    })),
+    tools: directTools.map(wrapTool),
     hooks: [
       hook(ToolTask, {
         beforeTool: async (_call, api) => {
@@ -413,7 +474,26 @@ export async function runDurableTurn(
       }),
     ],
   })
-  registry.install(extension)
+  const extensions: Extension[] = [
+    extension,
+    ...(rawCodemode
+      ? [
+          defineExtension({
+            name: rawCodemode.name,
+            tools: (rawCodemode.tools ?? []).map(wrapTool),
+            ...(rawCodemode.sections ? { sections: rawCodemode.sections } : {}),
+          }),
+        ]
+      : []),
+    ...namespaces.map((ns) =>
+      defineExtension({
+        name: `mcp.${ns.name}`,
+        namespace: { name: ns.name, description: ns.description },
+        tools: ns.tools.map(wrapTool),
+      }),
+    ),
+  ]
+  for (const ext of extensions) registry.install(ext)
 
   try {
     harness = await Harness.open(
@@ -422,7 +502,9 @@ export async function runDurableTurn(
         models,
         registry,
         settings: {
-          toolExecution: "sequential",
+          // Read-only rounds run concurrently; any unsafe tool sets
+          // `executionMode: "sequential"`, which serializes its whole round.
+          toolExecution: "parallel",
           // No background task may outlive this submission's Harness.
           compaction: { enabled: true, backgroundTokens: 0 },
         },
@@ -498,28 +580,14 @@ export async function runDurableTurn(
       if (!existing && !failure && !stopping) {
         const parsed = parseModelSpec(opts.modelSpec)
         resolveModel(opts.modelRuntime, opts.modelSpec)
-        // A resumed conversation keeps what its earlier runs loaded, in the
-        // order they loaded it: its transcript already shows those tools in
-        // use, and an unchanged tool list keeps the provider's cache warm.
-        const loadable = new Set(opts.loadableTools)
-        const stored = (
-          await harness.snapshot(AgentDoc, conversation.id, context)
-        )?.tools
-        const loaded = Array.isArray(stored) ? stored : []
         await conversation.configure(
           {
             model: { provider: parsed.provider, modelId: parsed.modelId },
             thinkingLevel: parsed.thinkingLevel,
             instructions: opts.systemPrompt,
-            extensions: [extension],
-            tools: [
-              ...tools.filter((tool) => !loadable.has(tool.name)),
-              ...loaded.flatMap((name) =>
-                tools.filter(
-                  (tool) => tool.name === name && loadable.has(name),
-                ),
-              ),
-            ],
+            extensions,
+            tools: null,
+            modelTools: null,
           },
           context,
         )
@@ -584,6 +652,7 @@ export async function runDurableTurn(
   } finally {
     if (harness) await harness.close(context)
     else await storage.close(context)
+    if (sandbox) await sandbox.close()
   }
 }
 

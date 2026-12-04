@@ -1,9 +1,8 @@
 import type { ToolRegistration } from "@earendil-works/pi-durable"
 
 import type { McpConnection } from "../mcp/client.ts"
-import { buildMcpTools } from "../mcp/tools.ts"
+import { buildMcpTools, type McpNamespace } from "../mcp/tools.ts"
 import { buildHistoryTool } from "./history.ts"
-import { buildToolSearchTool } from "./search.ts"
 
 export interface SessionFileRef {
   current: string | undefined
@@ -19,29 +18,26 @@ export interface RunToolDeps {
 }
 
 export interface RunTools {
-  /** Every Durable tool of the run, the loadable ones included. */
+  /** Direct model-callable tools (history search, media_frames). */
   tools: ToolRegistration[]
-  /** Tools the model has to load with `tool_search` before it can call them. */
-  loadable: string[]
+  /** MCP tools exposed through `codemode`, grouped by service namespace. */
+  codemodeNamespaces: McpNamespace[]
+  /** Every server tool name in this run, for prompt capability checks. */
+  serverToolNames: string[]
 }
 
 /**
- * A run's tools: history search and every tool the MCP server lists. None of
- * them knows which gateway the thread came from, and the host does not know
- * which services exist; the server's tool list decides. Server tools start
- * out unloaded so their schemas stay out of the prompt until `tool_search`
- * loads the ones a run needs.
+ * A run's tools: history search, any direct image MCP tool (`media_frames`),
+ * and all other MCP server tools exposed inside `codemode` by service
+ * namespace so schemas stay out of the model's tool list and intermediate read
+ * results stay inside the QuickJS sandbox.
  */
 export function buildRunTools(deps: RunToolDeps): RunTools {
   const viewsImages = deps.modelInput?.includes("image") === true
   const mcp = buildMcpTools(deps.mcp, viewsImages)
   return {
-    tools: [
-      buildHistoryTool(deps.history, deps.sessionFileRef),
-      ...mcp,
-      // Without a server tool there is nothing to load.
-      ...(mcp.length > 0 ? [buildToolSearchTool(mcp)] : []),
-    ],
-    loadable: mcp.map((tool) => tool.name),
+    tools: [buildHistoryTool(deps.history, deps.sessionFileRef), ...mcp.direct],
+    codemodeNamespaces: mcp.namespaces,
+    serverToolNames: mcp.allNames,
   }
 }

@@ -91,7 +91,7 @@ const linkParam = Type.String({
 })
 
 const TITLE_NOTE =
-  "audio and embeddedSubtitles are the streams ffprobe read inside each file. Subtitle files beside the video are not among them; matinee_tracks lists both. A file with probed false has not been probed yet, which says nothing about its tracks."
+  "Embedded streams only; matinee_tracks includes sidecar subtitles. probed: false means unprobed."
 
 /**
  * A page of entries that fits one result, with where the next page starts.

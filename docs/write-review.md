@@ -41,7 +41,8 @@ anything the model wrote.
 
 ## What it allows and holds
 
-It decides all writes from one model response in one request.
+It decides concurrent writes from one batch (such as a `Promise.all` inside
+`codemode`) in one request.
 
 It allows fixes on the reported media, such as replacing files that lack the
 subtitles someone asked about. It holds:
@@ -51,8 +52,8 @@ subtitles someone asked about. It holds:
 - removing media with no defect, unless the sender is an admin
 - writes whose target it can't see, or that the conversation leaves ambiguous
 - deleting a file that still plays before the grab of its replacement has
-  succeeded. A grab in the same response doesn't count yet, and neither does
-  one that failed.
+  succeeded (or was already confirmed queued in an earlier turn). A grab still
+  running, failed, or pending in the same batch doesn't count.
 
 ## When it holds a write
 
