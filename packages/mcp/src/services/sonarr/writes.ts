@@ -2,10 +2,22 @@ import { Effect } from "effect"
 import { Type } from "typebox"
 
 import type { JsonValue } from "../../http.ts"
-import { isJsonObject, isNumber, objectField, objectList } from "../../json.ts"
+import {
+  isJsonObject,
+  isNumber,
+  objectField,
+  objectList,
+  type JsonObject,
+} from "../../json.ts"
 import { toolCheck, toolFail } from "../../tools/errors.ts"
 import { action, type WriteEffect } from "../../tools/writes.ts"
-import { arrList, arrObject, arrRequest, type Arr } from "../arr/client.ts"
+import {
+  arrList,
+  arrObject,
+  arrRequest,
+  readQueue,
+  type Arr,
+} from "../arr/client.ts"
 import {
   postCommand,
   runCommandAction,
@@ -264,17 +276,32 @@ export function sonarrActions(arr: Arr) {
             ],
             { concurrency: "unbounded" },
           )
+          const episodeIds = new Set(
+            episodes.map((episode) => episode.id).filter(isNumber),
+          )
+          const queue =
+            episodeIds.size > 0 && isNumber(file.seriesId)
+              ? yield* readQueue(arr, signal, file.seriesId)
+              : undefined
+          const queued = (queue?.records ?? []).filter(
+            (entry) =>
+              entry.seriesId === file.seriesId &&
+              isNumber(entry.episodeId) &&
+              episodeIds.has(entry.episodeId) &&
+              String(entry.status ?? "").toLowerCase() !== "failed",
+          )
           const covered =
             episodes.length > 0
               ? episodes.map(episodeLabel).join(", ")
               : "no episode"
+          const replacement = episodeQueueDetail(queued, episodeIds.size)
           const path = String(
             file.path ?? `episode file ${params.episodeFileId}`,
           )
           const effect: WriteEffect = {
             kind: "delete",
             target: path,
-            detail: `${sizeText(file.size)}; covers ${covered}`,
+            detail: `${sizeText(file.size)}; covers ${covered}; ${replacement}`,
           }
           return {
             state: null,
@@ -402,4 +429,27 @@ export function sonarrActions(arr: Arr) {
       body: (_name, id) => ({ seriesId: id }),
     }),
   }
+}
+
+function episodeQueueDetail(
+  queued: readonly JsonObject[],
+  coveredCount: number,
+): string {
+  if (queued.length === 0) return "no replacement queued"
+  const coveredByQueue = new Set(
+    queued.map((entry) => entry.episodeId).filter(isNumber),
+  )
+  const names = queued
+    .slice(0, 5)
+    .map(
+      (entry) =>
+        `${String(entry.title ?? `item ${String(entry.id ?? "")}`)} (${String(entry.status ?? "queued")})`,
+    )
+    .join(", ")
+  const extra = queued.length > 5 ? ` (+${queued.length - 5} more)` : ""
+  const scope =
+    coveredCount > 1
+      ? ` for ${coveredByQueue.size}/${coveredCount} covered episodes`
+      : ""
+  return `queued replacement${scope}: ${names}${extra}`
 }

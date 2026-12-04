@@ -17,7 +17,7 @@ description: Check movie availability and release dates. Diagnose and safely rep
 
 ## Repair and replacement
 
-- For missing movies, check monitoring, `minimumAvailability`, files, queue, history, and SAB handoff. Call `radarr_auto_search` once only when missing, after clearing a failed release that started no search, or for an explicit fix/replacement. Never duplicate active downloads.
+- For missing movies, check monitoring, `minimumAvailability`, files, queue, history, and SAB handoff (read SABnzbd history for the exact fail cause on failed or unimported downloads). Call `radarr_auto_search` once only when missing, after clearing a failed release that started no search, or for an explicit fix/replacement. Never duplicate active downloads.
 - Let Radarr choose the release. When this thread already read the movie's candidates, re-read the movie and queue, then grab the first approved release via `radarr_grab_release` (no extra indexer hit). Pick another listed release only when the fix needs one specific release a search would not pick. Radarr drops cached search results after ~30 minutes (the MCP server keeps listings 1 hour): use `radarr_auto_search` if expired or when no candidates were read.
 - Change monitoring (`radarr_set_movie_monitoring`) only when requested or when a wrong flag blocks the requested movie.
 - For an admin's request to remove/unmonitor a healthy movie, read `radarr_movie_files` first and state the file count and size removed.
