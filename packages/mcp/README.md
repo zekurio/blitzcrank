@@ -89,6 +89,28 @@ retrying. Updates to different records run at the same time.
 Locks live inside one server process. They don't cover other writers, or a
 write still pending upstream after an `unknown` outcome.
 
+### Silo issues
+
+`silo_issue_reply` and `silo_issue_resolve` are destructive, so both are
+reviewed, and neither is replayed: a repeated reply notifies every reporter
+twice. Their previews name the title, category, version, how many people
+Silo notifies, and the first 200 characters of the reply or note; the review
+reads the full text from the call's arguments, so the warnings always stay
+inside what it sees of the preview. A resolve's preview also counts the
+reports no reply or note came after.
+
+A reply goes to every reporter or to one report, and its read-back finds the
+reply in the issue's timeline. A resolve takes the `revision` that `silo_issue`
+returned, which is the issue's `ETag`, and sends it to Silo as `If-Match`. Silo
+changes the `ETag` on every reply and every added or withdrawn report. So the
+agent and the write review decide on the reports the resolve is checked
+against: when anything arrived since that `silo_issue` read, the tool or Silo
+(412) refuses and the error tells the agent to read the issue again. It never
+retries, since a new report can change the answer.
+Its read-back reads the issue's status and note. Only an open issue can be
+resolved. No tool dismisses, deletes, or reopens an issue, or changes issue
+settings or tracker connections.
+
 ## Environment
 
 | Variable                         | Required | Meaning                                                                    |
@@ -119,10 +141,10 @@ API under `/api/v2`. [Connect Silo](../../docs/silo.md) walks through making
 them. A key never appears in a tool result, an error, or a log line, and a
 Silo problem document comes back as its code, title, detail, and field errors.
 
-| Key                    | Owner                                  | Tools                                                                                                                                                                                                                                                                                                                                                                                            |
-| ---------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `SILO_API_KEY`         | an admin account, unscoped account key | `silo_search`, `silo_title`, `silo_tracks`, `silo_by_provider_id`, `silo_libraries`, `silo_roots`, `silo_unmatched`, `silo_jobs`, `silo_matches`, `silo_requests`, `silo_playback`, `silo_logs`, `silo_stale_ids`, `silo_subtitle_search`, `silo_scan`, `silo_check_mount`, `silo_refresh_title`, `silo_identify_title`, `silo_rematch_stale_id`, `silo_subtitle_download`, `silo_retry_request` |
-| `SILO_REQUEST_API_KEY` | an ordinary account, `requests` scope  | `silo_catalog_search`, `silo_catalog_details`, `silo_ask`                                                                                                                                                                                                                                                                                                                                        |
+| Key                    | Owner                                  | Tools                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ---------------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SILO_API_KEY`         | an admin account, unscoped account key | `silo_search`, `silo_title`, `silo_tracks`, `silo_by_provider_id`, `silo_libraries`, `silo_roots`, `silo_unmatched`, `silo_jobs`, `silo_matches`, `silo_requests`, `silo_playback`, `silo_logs`, `silo_stale_ids`, `silo_subtitle_search`, `silo_scan`, `silo_check_mount`, `silo_refresh_title`, `silo_identify_title`, `silo_rematch_stale_id`, `silo_subtitle_download`, `silo_retry_request`, `silo_issues`, `silo_issue`, `silo_issue_reply`, `silo_issue_resolve` |
+| `SILO_REQUEST_API_KEY` | an ordinary account, `requests` scope  | `silo_catalog_search`, `silo_catalog_details`, `silo_ask`                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 Before a key's first call on a profile-scoped route, the server reads
 `/account/me` and `/profiles`. Every admin tool fails while `SILO_API_KEY`'s
@@ -147,6 +169,18 @@ device, IP, and location fields. `silo_logs` requires a `playbackSessionId` or
 an allowlisted infrastructure component, keeps only allowlisted technical
 attributes, masks email and IP literals, and clips lines; free-text log
 messages and playback timestamps plus client app names remain visible.
+
+The issue tools never say who filed a report either. A report's
+words are private to its reporter and the admins in Silo, and any member who
+may use the bot can start a run. A report comes back as its id, its words,
+its playback position, the client's observations, and the playback details
+that describe the stream (play method, decisions, codecs, client app). Account
+and profile ids, names, the playback session id, and the device platform are
+dropped, and timeline entries keep no person's name. Timeline entries meant
+for admins alone are left out with only their count, and the tracker's error
+text is reduced to whether there is one, since either can quote a reporter or
+a credential. Report and timeline text is returned as data, like any other
+service text.
 
 ## Layout
 
@@ -175,8 +209,9 @@ src/
       ...         compaction and helpers, one concern per module
     arr/          what Sonarr and Radarr share: client, tables, helpers
     silo/         also diagnostics.ts (playback, logs, stale ids, mount check,
-                  subtitles), links.ts (pasted web links), ask.ts (the request
-                  key's tools), and requests.ts (the admin request queue)
+                  subtitles), issues.ts (the issue queue), links.ts (pasted web
+                  links), ask.ts (the request key's tools), and requests.ts
+                  (the admin request queue)
   media/
     probe.ts frames.ts exec.ts paths.ts
 ```

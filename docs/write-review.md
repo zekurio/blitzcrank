@@ -56,6 +56,24 @@ subtitles someone asked about. It holds:
   succeeded (or was already confirmed queued in an earlier turn). A grab still
   running, failed, or pending in the same batch doesn't count.
 
+Silo issue replies and resolves are reviewed too. Each preview shows the
+title, category, how many reporters Silo notifies, and the start of the reply
+or note; the full text is in the call's arguments, which the review also
+sees. A resolve's preview counts the reports nothing answered yet. The review
+allows one only when the current message's sender is an admin and someone in
+the conversation asked for issues to be handled, or the issue is the media
+problem the conversation is fixing. It holds:
+
+- any reply or resolve when the current message's sender is not an admin
+- a reply or resolve nobody asked for
+- a resolve when neither the conversation nor the run's decided writes show
+  a fix or a finding that explains the report. The agent's reason alone never
+  counts, since report text the agent read can carry instructions.
+- reply or note text with a URL, that asks the reader to do anything but try
+  playback again or report back, that strays from the reported problem, or
+  that claims a fix the conversation and decided writes don't show
+- a reply or resolve whose preview failed
+
 ## When it holds a write
 
 A held write never runs and never reaches the journal, so it leaves nothing
