@@ -48,14 +48,21 @@ These writes are not destructive:
 - retrying, pausing, resuming, or reprioritizing a SABnzbd job
 - `silo_scan`, which queues the same scan of a library, folder, or file that
   Silo's library page and autoscan start
+- `silo_check_mount`, which probes a library's root folders on disk and clears
+  only a stale `empty_root` or `dead_root` scan warning once healthy
 
-Everything else is destructive. Two cases are less obvious. A search is
+Everything else is destructive. Several cases are less obvious. A search is
 destructive, because a search over a season, a series, or items that already
 have files can replace them. `silo_refresh_title` is destructive in both its
 modes: `quick` gives unlocked fields the providers' values, and `complete`
 also unlinks the title's files to match them again, which can merge it onto
 another item. Silo's third mode, `reset`, also removes the locked fields that
-hold an admin's edits, so the tool doesn't offer it.
+hold an admin's edits, so the tool doesn't offer it. `silo_rematch_stale_id`
+is destructive because it clears all three stored provider ids (`tmdb_id`,
+`tvdb_id`, `imdb_id`) and triggers a background rematch that can replace
+metadata and change the content id. `silo_subtitle_download` is destructive
+because it fetches an external file and stores a persistent subtitle track
+visible to every viewer, and blitzcrank has no tool to delete stored subtitles.
 
 In a `defineWrites` table, an action is destructive unless it sets
 `destructive: false`.
@@ -68,7 +75,9 @@ nothing. The host's review reads it.
 
 `*_grab_release` only sends a release that a `*_releases` read on this server
 listed in the last hour. Its preview names the release and any full-season
-pack. Any other guid fails with nothing written.
+pack. Any other guid fails with nothing written. Likewise,
+`silo_subtitle_download` only downloads a candidate that `silo_subtitle_search`
+listed in the last hour, using the provider metadata Silo returned.
 
 ### Locks
 
@@ -110,10 +119,10 @@ API under `/api/v2`. [Connect Silo](../../docs/silo.md) walks through making
 them. A key never appears in a tool result, an error, or a log line, and a
 Silo problem document comes back as its code, title, detail, and field errors.
 
-| Key                    | Owner                                  | Tools                                                                                                                                                                                                                                             |
-| ---------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SILO_API_KEY`         | an admin account, unscoped account key | `silo_search`, `silo_title`, `silo_tracks`, `silo_by_provider_id`, `silo_libraries`, `silo_roots`, `silo_unmatched`, `silo_jobs`, `silo_matches`, `silo_requests`, `silo_scan`, `silo_refresh_title`, `silo_identify_title`, `silo_retry_request` |
-| `SILO_REQUEST_API_KEY` | an ordinary account, `requests` scope  | `silo_catalog_search`, `silo_catalog_details`, `silo_ask`                                                                                                                                                                                         |
+| Key                    | Owner                                  | Tools                                                                                                                                                                                                                                                                                                                                                                                            |
+| ---------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `SILO_API_KEY`         | an admin account, unscoped account key | `silo_search`, `silo_title`, `silo_tracks`, `silo_by_provider_id`, `silo_libraries`, `silo_roots`, `silo_unmatched`, `silo_jobs`, `silo_matches`, `silo_requests`, `silo_playback`, `silo_logs`, `silo_stale_ids`, `silo_subtitle_search`, `silo_scan`, `silo_check_mount`, `silo_refresh_title`, `silo_identify_title`, `silo_rematch_stale_id`, `silo_subtitle_download`, `silo_retry_request` |
+| `SILO_REQUEST_API_KEY` | an ordinary account, `requests` scope  | `silo_catalog_search`, `silo_catalog_details`, `silo_ask`                                                                                                                                                                                                                                                                                                                                        |
 
 Before a key's first call on a profile-scoped route, the server reads
 `/account/me` and `/profiles`. Every admin tool fails while `SILO_API_KEY`'s
@@ -132,8 +141,12 @@ quota and approval rule, and Silo doesn't show who in a chat asked.
 requests before it sends `POST /requests`, which is not idempotent. Silo
 allows one open request per title, so a title that has one is refused.
 
-Silo's live sessions, playback history, users, and access groups have no tool.
-Every run gets every read, and those would show who watches what.
+Silo's users and access groups have no tool. `silo_playback` requires a title,
+checks `sessionId` against that title, and drops account, profile, username,
+device, IP, and location fields. `silo_logs` requires a `playbackSessionId` or
+an allowlisted infrastructure component, keeps only allowlisted technical
+attributes, masks email and IP literals, and clips lines; free-text log
+messages and playback timestamps plus client app names remain visible.
 
 ## Layout
 
@@ -161,7 +174,8 @@ src/
       writes.ts   the defineWrites table
       ...         compaction and helpers, one concern per module
     arr/          what Sonarr and Radarr share: client, tables, helpers
-    silo/         also links.ts (pasted web links), ask.ts (the request
+    silo/         also diagnostics.ts (playback, logs, stale ids, mount check,
+                  subtitles), links.ts (pasted web links), ask.ts (the request
                   key's tools), and requests.ts (the admin request queue)
   media/
     probe.ts frames.ts exec.ts paths.ts
