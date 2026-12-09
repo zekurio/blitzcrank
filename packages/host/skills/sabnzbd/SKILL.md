@@ -5,7 +5,7 @@ description: Diagnose SABnzbd downloads, post-processing, and Arr handoff. Load 
 
 # SABnzbd
 
-Arr owns release suitability, blocklisting, replacement, import, and rename. Prefer Arr remediation for tracked releases. SAB completion proves neither Arr import nor Matinee playback. Anvil converts completed Arr downloads before import and usually deletes SAB's copy on publish: load `anvil` when an Arr waits on a completed job or `storage` is gone.
+Arr owns release suitability, blocklisting, replacement, import, and rename. Prefer Arr remediation for tracked releases. SAB completion proves neither Arr import nor Silo playback. Anvil converts completed Arr downloads before import and usually deletes SAB's copy on publish: load `anvil` when an Arr waits on a completed job or `storage` is gone.
 
 ## Diagnosis
 

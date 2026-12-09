@@ -1,0 +1,37 @@
+---
+name: silo
+description: Diagnose what Silo serves, map Arr records to it, fix wrong matches, missing files and tracks, failed requests, and request new titles or seasons. Load for library, playback, track, or request reports, including missing media after Arr import.
+---
+
+# Silo
+
+Silo is the media server and request portal. Its request plugin sends approved requests to Radarr/Sonarr, and its file watcher scans libraries shortly after import. Diagnose-and-fix tools run under an admin key; `silo_catalog_*` and `silo_ask` run under a separate ordinary account and exist only when that key is set. A `null` field means Silo sent no value; a cut list or `tracks_read: false` never proves tracks or files missing.
+
+## Paths, identity, and links
+
+- **Three path views:** `file_path`, `folder_paths`, library `paths`, and root paths are absolute on the Silo host; `media_probe`/`media_frames` use paths on the MCP host (usually Arr paths). Use a Silo path with media tools only when it is under the MCP media roots; otherwise map via the Arr path, and state if unmappable.
+- **Identity:** Content ids derive from provider ids: `movie-tmdb-<id>`, `series-tvdb-<id>`, `episode-tvdb-<id>-<s>-<e>`, `local-<hex>` for unmatched. Map Radarr movies by `tmdbId` and Sonarr shows by `tvdbId` via `silo_by_provider_id` (a series by TMDB id goes through Silo's request detail). A hit is a lead: confirm folders or file paths against the Arr before any write. No match never proves absence: check `silo_search`, `silo_roots` by folder, and `silo_unmatched` before calling it missing. Never mix TMDB and TVDB ids.
+- **Links:** Tools never fetch URLs; they parse ids against this Silo. Pass `/item/<id>` or `/watch/<id>?fileId=<n>` as `link` to `silo_title` (an episode link opens its series at that season) or `silo_tracks`; a `/title/<movie|series>/<tmdbId>` link gives `kind`/`tmdbId` for `silo_catalog_details`, or `kind`, `provider: tmdb`, and `providerId` for `silo_by_provider_id`; `/library/<id>` is a `libraryId`.
+- For long shows, narrow `silo_title` with `season` and page with `offset`; without `season`, follow `nextCursor`.
+
+## Diagnosis and writes
+
+- **Missing after import:** Confirm import and path in the Arr. Check `silo_by_provider_id`, then `silo_roots` for the library with the folder name: a series root without `content_id` was grouped but not matched. Movie roots never carry `content_id`, so check a movie with `silo_search` and `silo_unmatched`. Unmatched titles are in `silo_unmatched` `items`; files Silo could not group at all are in `files`. Absent means unscanned: run `silo_scan` with the folder `path` as the Silo host sees it (or `libraryId`). A scan returns when queued and leaves no job; only a full library scan moves `last_scanned_at`, so re-read the title or roots before claiming arrival.
+- **Wrong match:** Compare provider ids, title, and year with the Arr record. Call `silo_matches` (`folder_hints` shows what the scanner read from names), then `silo_identify_title` with the candidate's `provider` and `providerId`. The content id can change; use the one the result returns. Silo pins the choice over a local `.nfo`.
+- **Stale metadata / missing episode names:** `silo_refresh_title` (`quick` refreshes and rescans the folders; `complete` also re-matches its files). Locked fields keep their values. It returns a job and reads it back; follow up with `silo_jobs` `jobId` if still running.
+- **Missing tracks / unreadable file:** Call `silo_tracks` for the exact file: sidecars show `external: true`, downloaded subtitles are `stored_subtitles`. An empty codec and `tracks_read: false` means Silo could not read the file. Probe the Arr file with `media_probe` before calling a track absent.
+- **Stuck request:** Read `silo_requests` (`tmdbId`, `requestId`, or `view`). `needs_approval` waits for an admin (no tool approves). `failed`: inspect `last_error` and the targets, fix the Arr cause first, then `silo_retry_request`. `in_progress` is in the Arr/SABnzbd; events show its history.
+
+## Requesting titles (`silo_ask`)
+
+Only `silo_ask` adds a title or season. Requests are TMDB titles; Silo's routing rules choose the Arr, profile, and folder, and there is no library choice.
+
+1. Find the TMDB id via `silo_catalog_search`, an Arr record, or a `/title/` link. Confirm kind, name, and year with the reporter if several titles share a name.
+2. Read `silo_catalog_details`: `request.requestable` and `reason`, per-season `availability` and `requested`, and the account's open requests.
+3. Call `silo_ask` with `kind`, `tmdbId`, and for a series the exact `seasons` asked for. Omitting `seasons` asks for every aired regular season not complete in the library, or the whole series when nothing has aired and it is not in the library. A season TMDB already lists can be requested by number before it airs; season 0 and seasons TMDB does not list yet cannot.
+4. Silo allows one open request per title, so a title with an open request is refused; read `silo_requests` and report its state instead. If the account is blocked or out of quota, say so.
+
+## Limits
+
+- Requests come from one ordinary Silo account shared by every chat, under its quota and approval rule; Silo does not record who in chat asked.
+- No tool approves, declines, or cancels requests, reads watch history or live sessions, edits metadata fields, images, users, libraries, or plugins, or resets a title's locked fields.

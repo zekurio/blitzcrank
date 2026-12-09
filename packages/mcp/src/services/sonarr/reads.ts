@@ -35,7 +35,7 @@ export function sonarrReads(arr: Arr) {
         tvdbId: Type.Optional(
           Type.Integer({
             minimum: 1,
-            description: "TVDB id, as Matinee and TheTVDB have it",
+            description: "TVDB id, as Silo and TheTVDB have it",
           }),
         ),
         seriesId: Type.Optional(seriesIdParam),

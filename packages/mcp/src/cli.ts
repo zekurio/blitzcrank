@@ -6,9 +6,9 @@ import { loadConfig, type Config } from "./config.ts"
 import { buildMediaFramesTool } from "./media/frames.ts"
 import { buildMediaProbeTool } from "./media/probe.ts"
 import { createHttpServer } from "./server.ts"
-import { buildMatineeTools } from "./services/matinee/index.ts"
 import { buildRadarrTools } from "./services/radarr/index.ts"
 import { buildSabnzbdTools } from "./services/sabnzbd/index.ts"
+import { buildSiloTools } from "./services/silo/index.ts"
 import { buildSonarrTools } from "./services/sonarr/index.ts"
 import { buildWritePreviewTool } from "./tools/preview.ts"
 import type { ServerTool } from "./tools/tool.ts"
@@ -25,7 +25,7 @@ function buildTools(config: Config): ServerTool[] {
 
 function serviceTools(config: Config): ServerTool[] {
   return [
-    ...(config.matinee ? buildMatineeTools(config.matinee) : []),
+    ...(config.silo ? buildSiloTools(config.silo) : []),
     ...(config.sonarr ? buildSonarrTools(config.sonarr) : []),
     ...(config.radarr ? buildRadarrTools(config.radarr) : []),
     ...(config.sabnzbd ? buildSabnzbdTools(config.sabnzbd) : []),

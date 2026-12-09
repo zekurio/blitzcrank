@@ -4,10 +4,10 @@
 
 blitzcrank is a chat agent for a private media homelab. Someone posts
 `Crystal Lake ist ab Episode 6 falsch` in a Fluxer channel. blitzcrank opens a
-thread, looks through Matinee, Sonarr, Radarr, and SABnzbd, fixes what the
+thread, looks through Silo, Sonarr, Radarr, and SABnzbd, fixes what the
 evidence supports, and answers in the thread.
 
-Matinee is the media server people watch on and request titles from. Sonarr,
+Silo is the media server people watch on and request titles from. Sonarr,
 Radarr, and SABnzbd sit behind it and fetch the files.
 
 ## How it works
@@ -19,7 +19,7 @@ flowchart TD
     F[Fluxer channel] --> H[host: blitzcrank]
     H --> P[model providers]
     H --> S[MCP server: blitzcrank-mcp]
-    S --> M[Matinee]
+    S --> M[Silo]
     S --> A[Sonarr and Radarr]
     S --> Z[SABnzbd]
     S --> D[media files, read-only]
@@ -51,8 +51,8 @@ Work through these in order.
 1. [Deploy on NixOS](docs/deploy.md) with both services, on one machine or
    two.
 2. [Pick the models](docs/models.md) and sign in to their providers.
-3. [Make a Matinee token](docs/matinee.md) with exactly the permissions the
-   agent uses.
+3. [Make the Silo keys](docs/silo.md): an admin key for diagnosis and fixes,
+   and an ordinary account's key for requests.
 4. [Create the Fluxer bot](docs/fluxer.md) and choose who it answers.
 5. Send a test message, or [run one from a terminal](docs/run.md), and
    [read the logs](docs/operations.md).
@@ -65,7 +65,7 @@ Work through these in order.
 | [Tools](docs/tools.md)                       | Host tools, media inspection, and optional web search |
 | [Logs and journals](docs/operations.md)      | Log records, SQLite journals, backups, health checks  |
 | [Develop locally](docs/development.md)       | Nix dev shell, running both processes, checks         |
-| [MCP server](packages/mcp/README.md)         | Server settings, Matinee permissions, write semantics |
+| [MCP server](packages/mcp/README.md)         | Server settings, Silo keys, write semantics           |
 | [`.env.example`](packages/host/.env.example) | Every host and Fluxer setting                         |
 | [AGENTS.md](AGENTS.md)                       | Invariants and contribution rules                     |
 | [Skills](packages/host/skills)               | What the agent knows about each service               |

@@ -105,7 +105,7 @@ function requiredModel(name: string): string {
 }
 
 /**
- * The agent reaches Matinee, Sonarr, Radarr, SABnzbd, and media files
+ * The agent reaches Silo, Sonarr, Radarr, SABnzbd, and media files
  * only through the MCP server, which also holds their credentials. Without it
  * every run could only fail, so both values are mandatory.
  */

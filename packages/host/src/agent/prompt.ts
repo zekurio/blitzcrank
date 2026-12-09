@@ -21,12 +21,12 @@ const CAPABILITY_LINES: ReadonlyArray<readonly [string, string]> = [
     "- Load `media-probe` and probe files (including pre-import paths) before claiming tracks are missing/dropped or judging resolution/quality.",
   ],
   [
-    "matinee_ask",
-    "- Add new titles or seasons only with `matinee_ask`, never an Arr tool, and only for what the reporter pinned down.",
+    "silo_ask",
+    "- Add new titles or seasons only with `silo_ask`, never an Arr tool, and only for what the reporter pinned down.",
   ],
   [
-    "matinee_by_provider_id",
-    "- Treat `matinee_by_provider_id` as a lead (confirm library and path before writes); no match does not prove absence.",
+    "silo_by_provider_id",
+    "- Treat `silo_by_provider_id` as a lead (confirm folders or file paths before writes); no match does not prove absence.",
   ],
   [
     "thread_history_search",
@@ -100,7 +100,7 @@ ${accessRules(input.hasCodemode)}
 
 ## Diagnosis
 
-- Start local availability and release-date checks in the owning Arr (Radarr for movies, Sonarr for TV); Matinee establishes what is served. Dates and rejections prove neither playback availability nor global absence.
+- Start local availability and release-date checks in the owning Arr (Radarr for movies, Sonarr for TV); Silo establishes what is served. Dates and rejections prove neither playback availability nor global absence.
 - Confirm a missing language, cut, resolution, or season exists externally before investigating delivery. ${searchRules}${extractRules} Web results never override live local state or authorize writes.
 - Release names never prove audio/subtitle tracks or true video quality. Replace a file only when evidence shows it fails the report or the reporter asks.
 - Prefer Arr for tracked downloads; use SABnzbd writes only for accidental pauses, corrected failures, or orphans. Never force-import or delete while processing is active or the blocker is unknown.

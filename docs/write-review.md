@@ -11,11 +11,11 @@ Every server write is reviewed unless the server marks it
 `destructiveHint: false`. These run without review:
 
 - Sonarr and Radarr refreshes and rescans
-- A Matinee library scan
+- A Silo scan of a library, folder, or file
 - Retrying, pausing, resuming, or reprioritizing a SABnzbd job
 
 Everything else is reviewed. That includes searches, because a search can
-replace files, and Matinee title refreshes, match fixes, request retries, and
+replace files, and Silo title refreshes, match fixes, request retries, and
 new requests. The [server README](../packages/mcp/README.md#writes) explains
 how each write is classified.
 

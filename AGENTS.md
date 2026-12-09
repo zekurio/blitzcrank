@@ -1,7 +1,7 @@
 # blitzcrank
 
 blitzcrank is an agent for a private media homelab. A Fluxer message starts a
-Pi Durable run that investigates across Matinee, Sonarr, Radarr, and SABnzbd,
+Pi Durable run that investigates across Silo, Sonarr, Radarr, and SABnzbd,
 applies narrow verified fixes, and replies in the thread.
 `blitzcrank run` answers one event from stdin the same way, for debugging and
 benchmarks.

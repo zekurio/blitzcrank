@@ -154,7 +154,7 @@ function skillsPromptFor(opts: AgentTurnOptions): string {
   const hasPrefix = (prefix: string) =>
     [...names].some((name) => name.startsWith(prefix))
   const relevant = DEPLOYMENT_SKILLS.filter((skill) => {
-    if (skill.name === "matinee") return hasPrefix("matinee_")
+    if (skill.name === "silo") return hasPrefix("silo_")
     if (skill.name === "sonarr") return hasPrefix("sonarr_")
     if (skill.name === "radarr") return hasPrefix("radarr_")
     if (skill.name === "sabnzbd") return hasPrefix("sabnzbd_")
