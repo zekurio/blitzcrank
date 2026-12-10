@@ -11,13 +11,14 @@ Every server write is reviewed unless the server marks it
 `destructiveHint: false`. These run without review:
 
 - Sonarr and Radarr refreshes and rescans
-- A Silo scan of a library, folder, or file
+- A Silo scan of a library, folder, or file, and a Silo library mount check
 - Retrying, pausing, resuming, or reprioritizing a SABnzbd job
 
 Everything else is reviewed. That includes searches, because a search can
-replace files, and Silo title refreshes, match fixes, request retries, and
-new requests. The [server README](../packages/mcp/README.md#writes) explains
-how each write is classified.
+replace files, and Silo title refreshes, match fixes, stale-id rematches,
+subtitle downloads, request retries, and new requests. The
+[server README](../packages/mcp/README.md#writes) explains how each write is
+classified.
 
 The server refuses to grab a release it never listed, whatever the review
 decides.

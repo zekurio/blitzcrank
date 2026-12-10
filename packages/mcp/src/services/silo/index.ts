@@ -4,6 +4,7 @@ import type { ServerTool } from "../../tools/tool.ts"
 import { defineWrites } from "../../tools/writes.ts"
 import { siloCatalogReads, siloRequestActions } from "./ask.ts"
 import type { SiloAccount } from "./client.ts"
+import { siloDiagnosticActions, siloDiagnosticReads } from "./diagnostics.ts"
 import { siloReads } from "./reads.ts"
 import { siloActions } from "./writes.ts"
 
@@ -33,7 +34,9 @@ export function buildSiloTools(cfg: SiloConfig): ServerTool[] {
     ...(admin
       ? [
           ...defineReads(service, siloReads(admin)),
+          ...defineReads(service, siloDiagnosticReads(admin)),
           ...defineWrites(service, siloActions(admin)),
+          ...defineWrites(service, siloDiagnosticActions(admin)),
         ]
       : []),
     ...(requester

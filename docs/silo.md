@@ -56,16 +56,20 @@ Silo has no per-permission tokens. An unscoped admin key
 can do anything an admin can over the API, including installing plugins,
 changing settings, managing users and keys, and deleting libraries. The
 server's tool table is the only limit: it calls the endpoints its tools name
-and nothing else, and every write except a scan goes through the host's write
-review first. Treat `SILO_API_KEY` like an admin password, keep it only in the
-MCP server's environment file, and revoke it in Silo if it leaks.
+and nothing else, and every write except a scan or mount check goes through the
+host's write review first. Treat `SILO_API_KEY` like an admin password, keep it
+only in the MCP server's environment file, and revoke it in Silo if it leaks.
 
 With it, the agent can read titles, files and their paths, tracks, libraries,
-folder roots, unmatched titles and files, jobs and tasks, match candidates,
-and the admin request queue with each request's events. It can scan a library
-or path, refresh a title, apply a match, and retry a failed request. It has no
-tool to approve, decline, or cancel a request, reset a title's locked fields,
-edit metadata or images, or touch users, sessions, plugins, or settings.
+folder roots, unmatched titles and files, stale provider ids, jobs and tasks,
+match candidates, the admin request queue with each request's events,
+privacy-scrubbed playback diagnostics for a title or session, filtered
+application logs, and external subtitle search results. It can scan a library
+or path, probe a library's mount health, refresh a title, apply a match,
+rematch a stale provider id, download a searched subtitle, and retry a failed
+request. It has no tool to approve, decline, or cancel a request, delete a
+stored subtitle, reset a title's locked fields, edit metadata or images, or
+touch users, access groups, plugins, or settings.
 
 ## How media gets added
 
@@ -80,6 +84,15 @@ choice and no flag for future seasons, and Silo allows one open request per
 title. `POST /api/v2/requests` is not idempotent, so `silo_ask` checks for an
 open request first and is never replayed after an uncertain answer.
 
-The agent has no tool for Silo's live sessions, playback history, users, or
-access groups. Every run gets every read, and those would show who watches
-what.
+The agent has no tool for Silo's users or access groups. `silo_playback`
+requires a title (`contentId` or `link`), checks any `sessionId` against that
+title, omits `user_id`/`profile_id`/`search` filters, and returns only
+technical playback fields plus `client_name`, `client_version`, and
+`is_jellyfin_client` (dropping account, profile, username, device, IP, and
+location fields). `silo_logs` requires either a `playbackSessionId` or an
+allowlisted infrastructure component, omits `playback_session_id` on component
+reads, keeps only allowlisted technical attributes, masks email and IPv4/IPv6
+literals, and caps and clips output. Residual exposure remains: `silo_playback`
+shows when a title played and which client app played it, and free-text log
+messages or error strings from allowlisted components or playback sessions can
+still carry incidental text that pattern masking does not catch.
