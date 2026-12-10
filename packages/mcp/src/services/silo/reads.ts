@@ -91,7 +91,7 @@ const cursorParam = Type.String({
  * A page of entries that fits one result. A page cut to fit gives no cursor,
  * since the next page would skip what was cut; it says so instead.
  */
-function cursorPage(
+export function cursorPage(
   entries: readonly JsonObject[],
   nextCursor: string | undefined,
   around: JsonObject,

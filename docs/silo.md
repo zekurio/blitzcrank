@@ -96,3 +96,28 @@ literals, and caps and clips output. Residual exposure remains: `silo_playback`
 shows when a title played and which client app played it, and free-text log
 messages or error strings from allowlisted components or playback sessions can
 still carry incidental text that pattern masking does not catch.
+
+## Issues
+
+People report problems with a movie, series, season, or episode in Silo, and
+admins work them in the issue queue. With the admin key the agent can list
+the queue (`silo_issues`), read one issue with its title's provider ids, the
+files or folders it covers, every report's words and playback details, and
+its timeline (`silo_issue`), reply to every reporter or to one report
+(`silo_issue_reply`), and resolve an open issue with a note
+(`silo_issue_resolve`). Both writes go through the write review, which
+holds them unless the gateway checked that the person asking is an admin, and a
+resolve fails when the issue changed after the agent last read it, such as
+when a new report arrived. Nothing polls the queue: a run starts from a chat message
+like any other.
+
+It can't dismiss, delete, or reopen an issue, forward one to a tracker, or
+change issue settings or tracker connections. Those stay with you in Silo.
+
+A report's words are private to its reporter and the admins in Silo, and any
+member who may use the bot can start a run. So the tools never say who filed
+a report: no account or profile id, no name, and no device, address, or
+session field of its playback. A report is its id and what it says. This is
+the same line that keeps viewers out of `silo_playback` and `silo_logs`.
+Replies the agent posts appear in Silo as the admin key's account, and Silo
+notifies the reporters.

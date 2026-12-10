@@ -109,6 +109,8 @@ function describeProblem(error: HttpError, parsed: JsonValue): HttpError {
 interface CallOptions extends JsonRequestOptions {
   /** The profile a profile-scoped route acts as. */
   profileId?: string | undefined
+  /** The `ETag` a guarded write was read at. */
+  ifMatch?: string | undefined
 }
 
 /**
@@ -130,6 +132,7 @@ export function siloCall(
         ...(opts.profileId !== undefined
           ? { "X-Profile-Id": opts.profileId }
           : {}),
+        ...(opts.ifMatch !== undefined ? { "If-Match": opts.ifMatch } : {}),
       },
     },
   ).pipe(
