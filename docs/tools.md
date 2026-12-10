@@ -26,9 +26,8 @@ The agent has no `bash`, `edit`, or `write`.
 
 There is one tool per service read or write, such as `sonarr_episodes` or
 `radarr_grab_release`. A service's tools appear only when the server has both
-its URL and its API key. Silo splits its tools across two keys, an admin key
-and a request key, and registers each half only with its key; see
-[Connect Silo](silo.md). The [service tables](../packages/mcp/src/services)
+its URL and its API key; see [Connect Silo](silo.md) for Silo's admin key and
+optional `SILO_PUBLIC_URL`. The [service tables](../packages/mcp/src/services)
 define them, and the [skills](../packages/host/skills) tell the agent how to
 use each service.
 

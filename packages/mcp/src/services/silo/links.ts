@@ -51,3 +51,18 @@ export function parseLink(link: string): LinkTarget {
     "the link is not a Silo item, player, title, or library page: those paths are /item/<content id>, /watch/<content id>?fileId=<id>, /title/<movie|series>/<tmdb id>, and /library/<id>",
   )
 }
+
+/**
+ * The user-facing Silo page where a member can request a TMDB title, built
+ * from `SILO_PUBLIC_URL`. Returns undefined when no public URL is configured,
+ * so an internal `SILO_URL` never leaves the server.
+ */
+export function requestUrl(
+  publicUrl: string | undefined,
+  kind: TitleKind,
+  tmdbId: number,
+): string | undefined {
+  return publicUrl === undefined
+    ? undefined
+    : `${publicUrl}/title/${kind}/${tmdbId}`
+}

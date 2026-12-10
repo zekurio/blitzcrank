@@ -77,18 +77,19 @@ in
         Environment file with the MCP server's secrets: BLITZCRANK_MCP_TOKEN
         (required; clients must use the same token), the
         SONARR_/RADARR_/SABNZBD_ URLs and API keys, and SILO_URL with
-        SILO_API_KEY (an unscoped key of a Silo admin account) and
-        SILO_REQUEST_API_KEY (a key of an ordinary account with the
-        requests scope). A service without both its URL and API key is not
-        served; Silo needs SILO_URL and at least one of its keys. At least one service or media root must be
-        configured.
+        SILO_API_KEY (an unscoped key of a Silo admin account). A service
+        without both its URL and API key is not served. At least one service
+        or media root must be configured.
       '';
     };
 
     settings = lib.mkOption {
       type = lib.types.attrsOf lib.types.str;
       default = { };
-      description = "Extra non-secret environment variables for the MCP server.";
+      example = {
+        SILO_PUBLIC_URL = "https://silo.example.com";
+      };
+      description = "Extra non-secret environment variables for the MCP server, such as SILO_PUBLIC_URL.";
     };
   };
 

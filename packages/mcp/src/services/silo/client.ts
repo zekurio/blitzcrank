@@ -22,17 +22,13 @@ import {
 } from "../../tools/errors.ts"
 
 /**
- * One Silo API key and what it must belong to. A key acts as the account
- * that owns it: the admin key as an admin, the request key as an ordinary
- * account, so its requests stay under that account's quota and approval
- * rule. Each key's account is checked before its first profile call.
+ * Silo's configured admin key and optional public base URL. The key's account
+ * is checked to be an admin before its first profile-scoped call.
  */
 export interface SiloAccount {
   url: string
   apiKey: string
-  /** Which env var holds the key, for error text. Never the key itself. */
-  env: "SILO_API_KEY" | "SILO_REQUEST_API_KEY"
-  role: "admin" | "requester"
+  publicUrl: string | undefined
 }
 
 export const TITLE_KINDS = ["movie", "series"] as const
@@ -163,17 +159,9 @@ function resolveProfile(
       "account for the key",
       siloCall(account, "/account/me", { signal }),
     )
-    if (account.role === "admin" && me.role !== "admin") {
+    if (me.role !== "admin") {
       return yield* toolFail(
-        `${account.env} belongs to a Silo account that is not an admin; the diagnose-and-fix tools need a key of an admin account`,
-      )
-    }
-    // An admin account has no request quota, so a request made with its key
-    // would skip the limits the request key exists to keep. Only the plain
-    // user role passes, so a role Silo adds later fails closed.
-    if (account.role === "requester" && me.role !== "user") {
-      return yield* toolFail(
-        `${account.env} belongs to a Silo account with role ${String(me.role)}, not an ordinary user; an admin has no request quota, so the request tools refuse it. Use a key of an ordinary account with the requests scope`,
+        "SILO_API_KEY belongs to a Silo account that is not an admin; the Silo tools need a key of an admin account",
       )
     }
     const listed = yield* requireRecord(
@@ -182,14 +170,10 @@ function resolveProfile(
       siloCall(account, "/profiles", { signal }),
     )
     const items = objectList(listed.items)
-    // A profile key lists only the profile it is bound to.
-    const chosen =
-      account.role === "requester" && items.length === 1
-        ? items[0]
-        : items.find((profile) => profile.is_primary === true)
+    const chosen = items.find((profile) => profile.is_primary === true)
     if (!isString(chosen?.id)) {
       return yield* toolFail(
-        `the Silo account of ${account.env} has no primary profile to act as`,
+        "the Silo account of SILO_API_KEY has no primary profile to act as",
       )
     }
     profiles.set(account, chosen.id)

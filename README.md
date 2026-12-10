@@ -51,8 +51,8 @@ Work through these in order.
 1. [Deploy on NixOS](docs/deploy.md) with both services, on one machine or
    two.
 2. [Pick the models](docs/models.md) and sign in to their providers.
-3. [Make the Silo keys](docs/silo.md): an admin key for diagnosis and fixes,
-   and an ordinary account's key for requests.
+3. [Connect Silo](docs/silo.md): create an admin API key, and optionally set
+   `SILO_PUBLIC_URL` for request links.
 4. [Create the Fluxer bot](docs/fluxer.md) and choose who it answers.
 5. Send a test message, or [run one from a terminal](docs/run.md), and
    [read the logs](docs/operations.md).
@@ -65,7 +65,7 @@ Work through these in order.
 | [Tools](docs/tools.md)                       | Host tools, media inspection, and optional web search |
 | [Logs and journals](docs/operations.md)      | Log records, SQLite journals, backups, health checks  |
 | [Develop locally](docs/development.md)       | Nix dev shell, running both processes, checks         |
-| [MCP server](packages/mcp/README.md)         | Server settings, Silo keys, write semantics           |
+| [MCP server](packages/mcp/README.md)         | Server settings, Silo key, write semantics            |
 | [`.env.example`](packages/host/.env.example) | Every host and Fluxer setting                         |
 | [AGENTS.md](AGENTS.md)                       | Invariants and contribution rules                     |
 | [Skills](packages/host/skills)               | What the agent knows about each service               |

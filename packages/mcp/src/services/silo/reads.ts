@@ -39,6 +39,8 @@ import {
   compactItem,
   compactJob,
   compactLibrary,
+  compactRequestCard,
+  compactRequestDetail,
   compactRoot,
   compactSeason,
   compactStoredSubtitle,
@@ -49,7 +51,7 @@ import {
   compactVersion,
   titleMatch,
 } from "./compact.ts"
-import { parseLink } from "./links.ts"
+import { parseLink, requestUrl } from "./links.ts"
 import {
   findRequest,
   REQUEST_VIEWS,
@@ -329,6 +331,19 @@ export function readMatchCandidates(
       truncated: response.truncated === true,
     })),
   )
+}
+
+function cardRequestUrl(
+  card: JsonObject,
+  publicUrl: string | undefined,
+): string | undefined {
+  const kind = TITLE_KINDS.find((entry) => entry === card.media_type)
+  return kind !== undefined &&
+    isNumber(card.tmdb_id) &&
+    Number.isInteger(card.tmdb_id) &&
+    card.tmdb_id > 0
+    ? requestUrl(publicUrl, kind, card.tmdb_id)
+    : undefined
 }
 
 export function siloReads(account: SiloAccount) {
@@ -977,6 +992,67 @@ export function siloReads(account: SiloAccount) {
             ),
           )
         }),
+    }),
+    catalog_search: resource({
+      description:
+        "Titles at TMDB for a name, as Silo's request search lists them, with whether each is in the library, has an existing request, and its user-facing request_url when a public Silo URL is configured. " +
+        "Runs under the server's admin account, so request state does not reflect an individual user's quota or permissions",
+      params: Type.Object({
+        query: Type.String({ minLength: 1, maxLength: 256 }),
+        kind: Type.Optional(Type.Enum(TITLE_KINDS)),
+        page: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
+      }),
+      run: (params, signal) =>
+        profileCall(account, "/requests/search", {
+          query: {
+            q: params.query,
+            media_type: params.kind ?? "all",
+            page: params.page,
+          },
+          signal,
+          timeoutMs: 45_000,
+        }).pipe(
+          Effect.flatMap((response) =>
+            isJsonObject(response) && Array.isArray(response.results)
+              ? Effect.succeed({
+                  ...listResult(
+                    objectList(response.results).map((card) => {
+                      const url = cardRequestUrl(card, account.publicUrl)
+                      return {
+                        ...compactRequestCard(card),
+                        ...(url !== undefined ? { request_url: url } : {}),
+                      }
+                    }),
+                  ),
+                  page: response.page ?? null,
+                  total_pages: response.total_pages ?? null,
+                })
+              : toolFail("silo returned no request search page"),
+          ),
+        ),
+    }),
+    catalog_details: resource({
+      description:
+        "One TMDB title as Silo sees it: whether it is in the library and under which content id, whether it has an open request, its user-facing request_url when a public Silo URL is configured, and for a series every season with its availability and whether a request covers it. " +
+        "Runs under the server's admin account, so request state does not reflect an individual user's quota or permissions",
+      params: Type.Object({
+        kind: Type.Enum(TITLE_KINDS),
+        tmdbId: tmdbIdParam,
+      }),
+      run: (params, signal) =>
+        requestDetail(account, params.kind, params.tmdbId, signal).pipe(
+          Effect.map((detail) => {
+            const url = requestUrl(
+              account.publicUrl,
+              params.kind,
+              params.tmdbId,
+            )
+            return {
+              ...compactRequestDetail(detail),
+              ...(url !== undefined ? { request_url: url } : {}),
+            }
+          }),
+        ),
     }),
   }
 }

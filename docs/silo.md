@@ -1,9 +1,9 @@
 # Connect Silo
 
 The MCP server talks to [Silo](https://github.com/Silo-Server/silo-server)
-through its native REST API under `/api/v2`. It takes up to three settings in
-the server's environment file: `SILO_URL`, `SILO_API_KEY`, and
-`SILO_REQUEST_API_KEY`. Each key turns on its own tools, so either works alone.
+through its native REST API under `/api/v2`. It takes `SILO_URL` and
+`SILO_API_KEY` in the server's environment file, plus an optional
+`SILO_PUBLIC_URL` for user-facing links to Silo's request pages.
 
 Silo's `/api/v2` is not locked yet and has no release tags, so a Silo update
 can still change a shape these tools read.
@@ -11,44 +11,29 @@ can still change a shape these tools read.
 ## Make the admin key
 
 `SILO_API_KEY` is an unscoped account key owned by a Silo admin account. It
-turns on the diagnose-and-fix tools.
+turns on all Silo tools.
 
 1. Sign in to Silo as an admin and open Settings → API Keys.
 2. Create an account key for that admin account with no scopes. Silo admits
    admin writes and most admin reads only for an unscoped key, and a profile
    key holds no admin role.
-3. Put the key in the server's environment file as `SILO_API_KEY`.
+3. Put the key in the server's environment file as `SILO_API_KEY`, alongside
+   `SILO_URL`.
 
-## Make the request key
+Before the key's first profile-scoped call (`/catalog`, `/requests`,
+`/subtitles`), the server reads `GET /api/v2/account/me` and
+`GET /api/v2/profiles`. Those calls fail while `SILO_API_KEY` does not belong
+to an admin account. The server acts as the admin's primary profile, which is
+also the only profile that sees file paths, and keeps that choice for the life
+of the process.
 
-`SILO_REQUEST_API_KEY` is a key owned by an ordinary, non-admin account with
-the `requests` user scope. It turns on `silo_catalog_search`,
-`silo_catalog_details`, and `silo_ask`. Without it those tools are not
-registered, and the server never falls back to the admin key: an admin account
-has no request quota, and this key exists so the agent's requests stay under
-an ordinary account's quota and approval rule.
+## Public request links
 
-1. Create an ordinary account for the agent, such as `blitzcrank`. Give it the
-   request quota and approval mode you want its requests to follow, through
-   its access group or the account itself.
-2. As an admin, create a key owned by that account with only the `requests`
-   scope (`POST /api/v2/admin/api-keys` with `user_id`, a `label`, and
-   `"scopes": ["requests"]`, or the API Keys page). An account key acts as the
-   account's primary profile; a profile key for one of its profiles also
-   works.
-3. Put the key in the server's environment file as `SILO_REQUEST_API_KEY`.
-
-Making that account an admin later deletes its keys, so a request key can't
-quietly gain admin authority. The server also checks: before a key's first
-profile call it reads `GET /api/v2/account/me`, and every request tool fails
-while the request key belongs to an admin account. It refuses the same value
-in both settings at start-up.
-
-Profile-scoped routes (`/catalog`, `/requests`, `/subtitles`) need
-`X-Profile-Id`. The server reads `GET /api/v2/profiles` once per key and acts
-as the admin's primary profile, which is also the only profile that sees file
-paths, and as the request account's bound or primary profile. There is no
-setting for it.
+Set `SILO_PUBLIC_URL` (for example `https://silo.example.com`) when `SILO_URL`
+is a private address or when you want blitzcrank to link members straight to
+Silo's title page (`<SILO_PUBLIC_URL>/title/<movie|series>/<tmdbId>`). When
+`SILO_PUBLIC_URL` is unset, `silo_catalog_search` and `silo_catalog_details`
+omit `request_url`, and `SILO_URL` never leaves the server.
 
 ## What the admin key can reach
 
@@ -62,14 +47,14 @@ only in the MCP server's environment file, and revoke it in Silo if it leaks.
 
 With it, the agent can read titles, files and their paths, tracks, libraries,
 folder roots, unmatched titles and files, stale provider ids, jobs and tasks,
-match candidates, the admin request queue with each request's events,
-privacy-scrubbed playback diagnostics for a title or session, filtered
-application logs, and external subtitle search results. It can scan a library
-or path, probe a library's mount health, refresh a title, apply a match,
-rematch a stale provider id, download a searched subtitle, and retry a failed
-request. It has no tool to approve, decline, or cancel a request, delete a
-stored subtitle, reset a title's locked fields, edit metadata or images, or
-touch users, access groups, plugins, or settings.
+match candidates, TMDB catalog search and details, the admin request queue with
+each request's events, privacy-scrubbed playback diagnostics for a title or
+session, filtered application logs, and external subtitle search results. It can
+scan a library or path, probe a library's mount health, refresh a title, apply a
+match, rematch a stale provider id, download a searched subtitle, and retry a
+failed request. It has no tool to submit, approve, decline, or cancel a request,
+delete a stored subtitle, reset a title's locked fields, edit metadata or
+images, or touch users, access groups, plugins, or settings.
 
 ## How media gets added
 
@@ -78,11 +63,14 @@ Silo hands approved requests to Sonarr and Radarr through its request plugin
 quality profile, and root folder. Its file watcher picks up their imports, and
 a reconcile pass marks requests available. No webhook from the Arrs is needed.
 
-No Sonarr or Radarr tool adds a title. A Silo request through the request key
-is the only way the agent adds media. Requests are TMDB titles with no library
-choice and no flag for future seasons, and Silo allows one open request per
-title. `POST /api/v2/requests` is not idempotent, so `silo_ask` checks for an
-open request first and is never replayed after an uncertain answer.
+Neither blitzcrank nor any Sonarr or Radarr tool adds a new title. Members
+submit requests themselves in Silo under their own account, quota, and approval
+rule. When someone asks for a title in chat, blitzcrank checks the library and
+open requests, resolves the TMDB entry with `silo_catalog_search` and
+`silo_catalog_details`, and replies with the title's `request_url` when
+`SILO_PUBLIC_URL` is configured. For requests that already exist and failed,
+blitzcrank can inspect the admin queue (`silo_requests`) and retry them
+(`silo_retry_request`) after fixing the Arr cause.
 
 The agent has no tool for Silo's users or access groups. `silo_playback`
 requires a title (`contentId` or `link`), checks any `sessionId` against that

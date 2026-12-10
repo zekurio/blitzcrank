@@ -501,36 +501,9 @@ export function compactEvent(event: JsonObject): JsonObject {
   }
 }
 
-/** A request as the account that made it sees it. */
-export function compactOwnRequest(request: JsonObject): JsonObject {
-  return {
-    id: request.id ?? null,
-    ...pick(request, ["media_type", "tmdb_id"]),
-    title: clip(request.title, MAX_NAME_CHARS),
-    ...pick(request, [
-      "year",
-      "state",
-      "status",
-      "outcome",
-      "seasons",
-      "season_progress",
-      "created_at",
-    ]),
-    outcome_reason: clip(request.outcome_reason, MAX_TEXT_CHARS),
-  }
-}
-
 function requestState(state: JsonObject | undefined): JsonObject | null {
   if (state === undefined) return null
-  return pick(state, [
-    "requestable",
-    "reason",
-    "state",
-    "status",
-    "request_id",
-    "requested_by_viewer",
-    "following",
-  ])
+  return pick(state, ["requestable", "reason", "state", "status", "request_id"])
 }
 
 /** A TMDB title as Silo's request search lists it. */

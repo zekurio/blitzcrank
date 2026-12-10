@@ -6,14 +6,12 @@ export interface ServiceConfig {
 }
 
 /**
- * Silo takes two keys. `apiKey` is an unscoped key of an admin account and
- * turns on the diagnose-and-fix tools; `requestApiKey` is a key of an
- * ordinary account with the `requests` scope and turns on the request tools.
+ * Silo uses one unscoped admin key (`SILO_API_KEY`). `publicUrl` is the
+ * optional user-facing origin (`SILO_PUBLIC_URL`) used to build request links
+ * without ever exposing an internal `SILO_URL`.
  */
-export interface SiloConfig {
-  url: string
-  apiKey: string | undefined
-  requestApiKey: string | undefined
+export interface SiloConfig extends ServiceConfig {
+  publicUrl: string | undefined
 }
 
 export interface Config {
@@ -50,7 +48,7 @@ export function loadConfig(env: Env = process.env): Config {
   ].filter((entry) => entry !== undefined)
   if (services.length === 0 && config.mediaRoots.length === 0) {
     throw new Error(
-      "nothing to serve: set at least one <SERVICE>_URL and <SERVICE>_API_KEY pair, SILO_URL with a Silo key, or BLITZCRANK_MEDIA_ROOTS",
+      "nothing to serve: set at least one <SERVICE>_URL and <SERVICE>_API_KEY pair or BLITZCRANK_MEDIA_ROOTS",
     )
   }
   return config
@@ -75,26 +73,33 @@ function service(env: Env, prefix: string): ServiceConfig | undefined {
 }
 
 /**
- * `SILO_URL` with at least one of the two keys. The request key must differ
- * from the admin key: requests made with an admin's key skip the quota and
- * approval rule the request key exists to keep.
+ * `SILO_URL` and `SILO_API_KEY`, plus an optional `SILO_PUBLIC_URL` for
+ * user-facing links to Silo's request pages.
  */
 function silo(env: Env): SiloConfig | undefined {
-  const url = env.SILO_URL?.trim()
-  const apiKey = env.SILO_API_KEY?.trim() || undefined
-  const requestApiKey = env.SILO_REQUEST_API_KEY?.trim() || undefined
-  if (!url || (apiKey === undefined && requestApiKey === undefined)) {
-    return undefined
-  }
-  if (!URL.canParse(url) || !/^https?:$/.test(new URL(url).protocol)) {
-    throw new Error("SILO_URL must be an http(s) URL")
-  }
-  if (apiKey !== undefined && apiKey === requestApiKey) {
+  const base = service(env, "SILO")
+  if (base === undefined) return undefined
+  return { ...base, publicUrl: publicUrl(env, "SILO_PUBLIC_URL") }
+}
+
+/** A user-facing http(s) base URL, with no credentials, query, or fragment. */
+function publicUrl(env: Env, name: string): string | undefined {
+  const raw = env[name]?.trim()
+  if (!raw) return undefined
+  const parsed = URL.parse(raw)
+  if (
+    parsed === null ||
+    !/^https?:$/.test(parsed.protocol) ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
+  ) {
     throw new Error(
-      "SILO_REQUEST_API_KEY must be a key of a non-admin account, not the SILO_API_KEY admin key",
+      `${name} must be an http(s) URL without credentials, query, or fragment`,
     )
   }
-  return { url: url.replace(/\/+$/, ""), apiKey, requestApiKey }
+  return raw.replace(/\/+$/, "")
 }
 
 /** A port that silently becomes NaN would bind nowhere useful. */

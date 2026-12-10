@@ -1,11 +1,11 @@
 ---
 name: silo
-description: Diagnose what Silo serves, map Arr records to it, fix wrong matches, missing files and tracks, failed requests, and request new titles or seasons, and work Silo's issue queue. Load for library, playback, track, request, or Silo issue reports, including missing media after Arr import.
+description: Diagnose what Silo serves, map Arr records to it, fix wrong matches, missing files and tracks, failed requests, direct new title requests to Silo, and work Silo's issue queue. Load for library, playback, track, request, or Silo issue reports, including missing media after Arr import.
 ---
 
 # Silo
 
-Silo is the media server and request portal. Its request plugin sends approved requests to Radarr/Sonarr, and its file watcher scans libraries shortly after import. Diagnose-and-fix tools run under an admin key; `silo_catalog_*` and `silo_ask` run under a separate ordinary account and exist only when that key is set. A `null` field means Silo sent no value; a cut list or `tracks_read: false` never proves tracks or files missing.
+Silo is the media server and request portal. Its request plugin sends approved requests to Radarr/Sonarr, and its file watcher scans libraries shortly after import. All Silo tools run under the server's admin key. A `null` field means Silo sent no value; a cut list or `tracks_read: false` never proves tracks or files missing.
 
 ## Paths, identity, and links
 
@@ -26,14 +26,14 @@ Silo is the media server and request portal. Its request plugin sends approved r
 - **Match keeps reverting / stale provider id:** Call `silo_stale_ids` to see if Silo recorded a 404 provider id for the title. Use `silo_rematch_stale_id` to clear its stale records and trigger a background rematch, then re-read the title with `silo_title` or `silo_search` to confirm provider ids repopulated (if they stay blank, check `silo_logs` with `component: "metadata"` and use `silo_matches` + `silo_identify_title` to pin the right candidate directly).
 - **Stuck request:** Read `silo_requests` (`tmdbId`, `requestId`, or `view`). `needs_approval` waits for an admin (no tool approves). `failed`: inspect `last_error` and the targets, fix the Arr cause first, then `silo_retry_request`. `in_progress` is in the Arr/SABnzbd; events show its history.
 
-## Requesting titles (`silo_ask`)
+## New title requests
 
-Only `silo_ask` adds a title or season. Requests are TMDB titles; Silo's routing rules choose the Arr, profile, and folder, and there is no library choice.
+Blitzcrank does not submit new title or season requests, and no Arr tool adds a title. Members request titles themselves in Silo under their own account, quota, and approval rule.
 
-1. Find the TMDB id via `silo_catalog_search`, an Arr record, or a `/title/` link. Confirm kind, name, and year with the reporter if several titles share a name.
-2. Read `silo_catalog_details`: `request.requestable` and `reason`, per-season `availability` and `requested`, and the account's open requests.
-3. Call `silo_ask` with `kind`, `tmdbId`, and for a series the exact `seasons` asked for. Omitting `seasons` asks for every aired regular season not complete in the library, or the whole series when nothing has aired and it is not in the library. A season TMDB already lists can be requested by number before it airs; season 0 and seasons TMDB does not list yet cannot.
-4. Silo allows one open request per title, so a title with an open request is refused; read `silo_requests` and report its state instead. If the account is blocked or out of quota, say so.
+1. Resolve the TMDB title via `silo_catalog_search`, an Arr record, or a `/title/` link. Confirm kind, name, and year with the reporter if several titles share a name.
+2. Read `silo_catalog_details` to check `availability`, `library_content_id`, per-season `availability`/`requested`, and any existing request (`request.request_id` / `request.state`). Because this runs under the admin account, `request.requestable` does not reflect the reporter's own quota or block status.
+3. If the title or requested seasons are already available, say so. If an open request already exists, read `silo_requests` and report its state instead (and fix or retry it if it failed).
+4. Otherwise, direct the reporter to request it in Silo. When `request_url` is returned, link to it in Markdown (for example `[Title (Year)](<request_url>)`). If `request_url` is absent, tell them to request it in Silo without inventing a URL.
 
 ## Issues (`silo_issues`, `silo_issue`)
 
@@ -47,7 +47,7 @@ People report problems with a title in Silo: `video`, `audio`, `subtitles`, `met
 
 ## Limits
 
-- Requests come from one ordinary Silo account shared by every chat, under its quota and approval rule; Silo does not record who in chat asked.
+- No tool submits, approves, declines, or cancels requests. Direct members to Silo (using `request_url` when configured) to submit new requests.
 - `silo_playback` requires a title (`contentId` or `link`) and returns technical stream fields plus client app name and version without viewer, device, IP, or location fields. `silo_logs` requires either a `playbackSessionId` from `silo_playback` or an allowlisted infrastructure component.
 - No tool dismisses, deletes, or reopens an issue, or touches issue settings or trackers.
-- No tool approves, declines, or cancels requests, deletes stored subtitles, reads users or access groups, edits metadata fields, images, libraries, or plugins, or resets a title's locked fields.
+- No tool deletes stored subtitles, reads users or access groups, edits metadata fields, images, libraries, or plugins, or resets a title's locked fields.

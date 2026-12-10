@@ -118,50 +118,50 @@ settings or tracker connections.
 | `BLITZCRANK_MCP_TOKEN`           | yes      | Bearer token the host presents                                             |
 | `BLITZCRANK_MCP_HOST`            | no       | Bind address, default `127.0.0.1`                                          |
 | `BLITZCRANK_MCP_PORT`            | no       | Listen port, default `8485`                                                |
-| `SILO_URL`, `SILO_API_KEY`       | no       | Turns on the admin `silo_*` tools. See [Silo's keys](#silos-keys).         |
-| `SILO_REQUEST_API_KEY`           | no       | With `SILO_URL`, turns on the three Silo request tools                     |
+| `SILO_URL`, `SILO_API_KEY`       | no       | Turns on `silo_*`. See [Silo's key](#silos-key).                           |
+| `SILO_PUBLIC_URL`                | no       | Public Silo base URL; adds `request_url` links to `silo_catalog_*` results |
 | `SONARR_URL`, `SONARR_API_KEY`   | no       | Turns on `sonarr_*`                                                        |
 | `RADARR_URL`, `RADARR_API_KEY`   | no       | Turns on `radarr_*`                                                        |
 | `SABNZBD_URL`, `SABNZBD_API_KEY` | no       | Turns on `sabnzbd_*`                                                       |
 | `BLITZCRANK_MEDIA_ROOTS`         | no       | Colon-separated absolute paths. Turns on `media_probe` and `media_frames`. |
 
-A service with only one of its two settings isn't registered; Silo needs
-`SILO_URL` and at least one of its keys. The server refuses to start with an
-empty token, with no service and no media roots, with a service URL that isn't
-`http` or `https`, with the same value in `SILO_API_KEY` and
-`SILO_REQUEST_API_KEY`, or with a media root that is relative or `/`.
+A service with only one of its two settings isn't registered. The server
+refuses to start with an empty token, with no service and no media roots, with
+a service URL that isn't `http` or `https`, with a `SILO_PUBLIC_URL` that
+carries credentials, a query, or a fragment, or with a media root that is
+relative or `/`.
 
 Media tools resolve every path with `realpath` before checking it's inside a
 root. They never read from the network.
 
-### Silo's keys
+### Silo's key
 
-The server sends each key as `Authorization: Bearer <key>` on Silo's native
-API under `/api/v2`. [Connect Silo](../../docs/silo.md) walks through making
-them. A key never appears in a tool result, an error, or a log line, and a
+The server sends `SILO_API_KEY` as `Authorization: Bearer <key>` on Silo's
+native API under `/api/v2`. [Connect Silo](../../docs/silo.md) walks through
+making it. A key never appears in a tool result, an error, or a log line, and a
 Silo problem document comes back as its code, title, detail, and field errors.
 
-| Key                    | Owner                                  | Tools                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| ---------------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SILO_API_KEY`         | an admin account, unscoped account key | `silo_search`, `silo_title`, `silo_tracks`, `silo_by_provider_id`, `silo_libraries`, `silo_roots`, `silo_unmatched`, `silo_jobs`, `silo_matches`, `silo_requests`, `silo_playback`, `silo_logs`, `silo_stale_ids`, `silo_subtitle_search`, `silo_scan`, `silo_check_mount`, `silo_refresh_title`, `silo_identify_title`, `silo_rematch_stale_id`, `silo_subtitle_download`, `silo_retry_request`, `silo_issues`, `silo_issue`, `silo_issue_reply`, `silo_issue_resolve` |
-| `SILO_REQUEST_API_KEY` | an ordinary account, `requests` scope  | `silo_catalog_search`, `silo_catalog_details`, `silo_ask`                                                                                                                                                                                                                                                                                                                                                                                                               |
+`SILO_API_KEY` must be an unscoped account key owned by a Silo admin account.
+It registers `silo_search`, `silo_title`, `silo_tracks`, `silo_by_provider_id`,
+`silo_libraries`, `silo_roots`, `silo_unmatched`, `silo_jobs`, `silo_matches`,
+`silo_requests`, `silo_catalog_search`, `silo_catalog_details`, `silo_playback`,
+`silo_logs`, `silo_stale_ids`, `silo_subtitle_search`, `silo_scan`,
+`silo_check_mount`, `silo_refresh_title`, `silo_identify_title`,
+`silo_rematch_stale_id`, `silo_subtitle_download`, `silo_retry_request`,
+`silo_issues`, `silo_issue`, `silo_issue_reply`, and `silo_issue_resolve`.
 
-Before a key's first call on a profile-scoped route, the server reads
-`/account/me` and `/profiles`. Every admin tool fails while `SILO_API_KEY`'s
-account is not an admin, and every request tool fails while
-`SILO_REQUEST_API_KEY`'s account is one: an admin has no request quota. The
-server acts as the admin's primary profile, the only one that sees file paths,
-and as the request account's bound or primary profile, and keeps that choice
-for the life of the process.
+Before the first call on a profile-scoped route, the server reads `/account/me`
+and `/profiles`. Every profile-scoped tool fails while `SILO_API_KEY`'s account
+is not an admin. The server acts as the admin's primary profile, the only one
+that sees file paths, and keeps that choice for the life of the process.
 
 An unscoped admin key can do anything a Silo admin can, plugins and settings
-included. This server calls only the endpoints its tools name; that table is
-the key's whole reach. Requests come from the request key's account, under its
-quota and approval rule, and Silo doesn't show who in a chat asked.
-
-`silo_ask` checks the title's request state and the account's own open
-requests before it sends `POST /requests`, which is not idempotent. Silo
-allows one open request per title, so a title that has one is refused.
+included. This server calls only the endpoints its tools name; that list is the
+key's whole reach. No tool submits new requests: `silo_catalog_search` and
+`silo_catalog_details` resolve TMDB titles and attach a user-facing
+`request_url` (`<SILO_PUBLIC_URL>/title/<movie|series>/<tmdbId>`) when
+`SILO_PUBLIC_URL` is set, so members submit requests in Silo under their own
+account and quota. `SILO_URL` is never returned in a tool result.
 
 Silo's users and access groups have no tool. `silo_playback` requires a title,
 checks `sessionId` against that title, and drops account, profile, username,
@@ -210,8 +210,8 @@ src/
     arr/          what Sonarr and Radarr share: client, tables, helpers
     silo/         also diagnostics.ts (playback, logs, stale ids, mount check,
                   subtitles), issues.ts (the issue queue), links.ts (pasted web
-                  links), ask.ts (the request key's tools), and requests.ts
-                  (the admin request queue)
+                  links and public request URLs), and requests.ts (the admin
+                  request queue)
   media/
     probe.ts frames.ts exec.ts paths.ts
 ```

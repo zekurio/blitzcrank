@@ -58,7 +58,9 @@ turn on [web search](tools.md#web-search).
 setting.
 
 The server's file holds the same `BLITZCRANK_MCP_TOKEN` plus each service's
-URL and API key, and the two [Silo keys](silo.md). The
+URL and API key, including the [Silo admin key](silo.md). Set
+`SILO_PUBLIC_URL` in `settings` (or the environment file) if you want
+blitzcrank to link members to Silo's request pages. The
 [server README](../packages/mcp/README.md#environment) lists every server
 setting. Service credentials never go in the host's file.
 

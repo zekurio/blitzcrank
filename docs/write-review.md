@@ -16,7 +16,7 @@ Every server write is reviewed unless the server marks it
 
 Everything else is reviewed. That includes searches, because a search can
 replace files, and Silo title refreshes, match fixes, stale-id rematches,
-subtitle downloads, request retries, and new requests. The
+subtitle downloads, request retries, and issue replies or resolves. The
 [server README](../packages/mcp/README.md#writes) explains how each write is
 classified.
 
