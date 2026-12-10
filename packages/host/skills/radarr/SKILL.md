@@ -7,13 +7,13 @@ description: Check movie availability and release dates. Diagnose and safely rep
 
 ## Identity and reads
 
-- Resolve title/year and `tmdbId` (from Matinee or the report) to Radarr's `movieId`. Keep TMDB, movie, movie-file, queue, history, blocklist, and download IDs distinct. Correlate SAB jobs by `downloadId` (`nzo_id`).
+- Resolve title/year and `tmdbId` (from Silo or the report) to Radarr's `movieId`. Keep TMDB, movie, movie-file, queue, history, blocklist, and download IDs distinct. Correlate SAB jobs by `downloadId` (`nzo_id`).
 - `radarr_lookup` does not prove tracking; a tracked hit carries `trackedMovieId` (use it directly as `movieId`). All list reads (including `radarr_history`) return `{ items }`. A `null` field means Radarr did not send or could not parse it, never absent or zero. An empty `radarr_health` list means no reported check, not proof all is well.
 - For `radarr_history`, follow `next` (`page`, `pageSize`, `pageOffset`) with the same filters; pass `pageOffset` only from `next`.
 - For `radarr_calendar`, bound `start`/`end` and match `movieId`. Distinguish `inCinemas`, `digitalRelease`, and `physicalRelease`; state uncertainty.
 - `radarr_releases` grabs nothing and caches one indexer search per movie for 10 minutes (`searchAgeSeconds`; dropped on any write). Counts cover every hit while the listing is filtered and capped: narrow with `publishedAfter`, `titleContains`, `approvedOnly`, or `limit` before calling a release absent. Do not re-read a listing this thread already has.
 - When `radarr_releases` lists no release, it also reads Radarr's health: if `warnings` report indexer problems (or unreadable health), the empty list proves nothing about publication. Name the indexer issue as the blocker; no tool fixes indexers and a search command asks the same ones.
-- For stream/quality reports, load `media-probe` and probe Arr file paths, queue `outputPath`, SAB `storage`, or history paths, plus Matinee tracks. Arr `languages` (`MULTi`, `DL`, `GERMAN`) parse release names, not streams. If a probe shows `anvilProcessed`, load `anvil` before judging bitrate, HDR, or tracks.
+- For stream/quality reports, load `media-probe` and probe Arr file paths, queue `outputPath`, SAB `storage`, or history paths, plus `silo_tracks`. Arr `languages` (`MULTi`, `DL`, `GERMAN`) parse release names, not streams. If a probe shows `anvilProcessed`, load `anvil` before judging bitrate, HDR, or tracks.
 
 ## Repair and replacement
 
@@ -21,7 +21,7 @@ description: Check movie availability and release dates. Diagnose and safely rep
 - Let Radarr choose the release. When this thread already read the movie's candidates, re-read the movie and queue, then grab the first approved release via `radarr_grab_release` (no extra indexer hit). Pick another listed release only when the fix needs one specific release a search would not pick. Radarr drops cached search results after ~30 minutes (the MCP server keeps listings 1 hour): use `radarr_auto_search` if expired or when no candidates were read.
 - Change monitoring (`radarr_set_movie_monitoring`) only when requested or when a wrong flag blocks the requested movie.
 - For an admin's request to remove/unmonitor a healthy movie, read `radarr_movie_files` first and state the file count and size removed.
-- Deleting a movie file removes the only disk copy. For a verified defective movie (broken, wrong content, missing required language/subtitles), require reporter details plus item-specific probe, Matinee-track, or `mediaInfo` anomaly evidence, confirm multi-version selection and originating release, then replace without asking:
+- Deleting a movie file removes the only disk copy. For a verified defective movie (broken, wrong content, missing required language/subtitles), require reporter details plus item-specific probe, `silo_tracks`, or `mediaInfo` anomaly evidence, confirm multi-version selection and originating release, then replace without asking:
   1. Find the bad release's finished `grabbed` record in `radarr_history`. Check `radarr_queue` for its `downloadId` first so you do not blocklist an active download.
   2. Call `radarr_mark_history_failed` before searching/grabbing, or Radarr upgrades back to a higher-scored bad release. Read the result (`search` effect vs warning for `autoRedownloadFailed`). Because Usenet blocklisting matches one posting, check `radarr_releases` with `titleContains` for re-posts of the same bad release first.
   3. Queue the replacement before deleting a playable file: grab via `radarr_grab_release` (works even when rejected as no upgrade) or `radarr_auto_search` only if no search started. To drop and blocklist a wrong active download right before a specific grab, use `radarr_remove_queue_item` with `skipRedownload: true`.

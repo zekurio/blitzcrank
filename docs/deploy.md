@@ -58,7 +58,7 @@ turn on [web search](tools.md#web-search).
 setting.
 
 The server's file holds the same `BLITZCRANK_MCP_TOKEN` plus each service's
-URL and API key, the [Matinee token](matinee.md) among them. The
+URL and API key, and the two [Silo keys](silo.md). The
 [server README](../packages/mcp/README.md#environment) lists every server
 setting. Service credentials never go in the host's file.
 

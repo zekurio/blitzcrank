@@ -1,0 +1,85 @@
+# Connect Silo
+
+The MCP server talks to [Silo](https://github.com/Silo-Server/silo-server)
+through its native REST API under `/api/v2`. It takes up to three settings in
+the server's environment file: `SILO_URL`, `SILO_API_KEY`, and
+`SILO_REQUEST_API_KEY`. Each key turns on its own tools, so either works alone.
+
+Silo's `/api/v2` is not locked yet and has no release tags, so a Silo update
+can still change a shape these tools read.
+
+## Make the admin key
+
+`SILO_API_KEY` is an unscoped account key owned by a Silo admin account. It
+turns on the diagnose-and-fix tools.
+
+1. Sign in to Silo as an admin and open Settings → API Keys.
+2. Create an account key for that admin account with no scopes. Silo admits
+   admin writes and most admin reads only for an unscoped key, and a profile
+   key holds no admin role.
+3. Put the key in the server's environment file as `SILO_API_KEY`.
+
+## Make the request key
+
+`SILO_REQUEST_API_KEY` is a key owned by an ordinary, non-admin account with
+the `requests` user scope. It turns on `silo_catalog_search`,
+`silo_catalog_details`, and `silo_ask`. Without it those tools are not
+registered, and the server never falls back to the admin key: an admin account
+has no request quota, and this key exists so the agent's requests stay under
+an ordinary account's quota and approval rule.
+
+1. Create an ordinary account for the agent, such as `blitzcrank`. Give it the
+   request quota and approval mode you want its requests to follow, through
+   its access group or the account itself.
+2. As an admin, create a key owned by that account with only the `requests`
+   scope (`POST /api/v2/admin/api-keys` with `user_id`, a `label`, and
+   `"scopes": ["requests"]`, or the API Keys page). An account key acts as the
+   account's primary profile; a profile key for one of its profiles also
+   works.
+3. Put the key in the server's environment file as `SILO_REQUEST_API_KEY`.
+
+Making that account an admin later deletes its keys, so a request key can't
+quietly gain admin authority. The server also checks: before a key's first
+profile call it reads `GET /api/v2/account/me`, and every request tool fails
+while the request key belongs to an admin account. It refuses the same value
+in both settings at start-up.
+
+Profile-scoped routes (`/catalog`, `/requests`, `/subtitles`) need
+`X-Profile-Id`. The server reads `GET /api/v2/profiles` once per key and acts
+as the admin's primary profile, which is also the only profile that sees file
+paths, and as the request account's bound or primary profile. There is no
+setting for it.
+
+## What the admin key can reach
+
+Silo has no per-permission tokens. An unscoped admin key
+can do anything an admin can over the API, including installing plugins,
+changing settings, managing users and keys, and deleting libraries. The
+server's tool table is the only limit: it calls the endpoints its tools name
+and nothing else, and every write except a scan goes through the host's write
+review first. Treat `SILO_API_KEY` like an admin password, keep it only in the
+MCP server's environment file, and revoke it in Silo if it leaks.
+
+With it, the agent can read titles, files and their paths, tracks, libraries,
+folder roots, unmatched titles and files, jobs and tasks, match candidates,
+and the admin request queue with each request's events. It can scan a library
+or path, refresh a title, apply a match, and retry a failed request. It has no
+tool to approve, decline, or cancel a request, reset a title's locked fields,
+edit metadata or images, or touch users, sessions, plugins, or settings.
+
+## How media gets added
+
+Silo hands approved requests to Sonarr and Radarr through its request plugin
+(for example `silo.requests.arr`), whose routing rules pick the server,
+quality profile, and root folder. Its file watcher picks up their imports, and
+a reconcile pass marks requests available. No webhook from the Arrs is needed.
+
+No Sonarr or Radarr tool adds a title. A Silo request through the request key
+is the only way the agent adds media. Requests are TMDB titles with no library
+choice and no flag for future seasons, and Silo allows one open request per
+title. `POST /api/v2/requests` is not idempotent, so `silo_ask` checks for an
+open request first and is never replayed after an uncertain answer.
+
+The agent has no tool for Silo's live sessions, playback history, users, or
+access groups. Every run gets every read, and those would show who watches
+what.

@@ -30,7 +30,7 @@ export function radarrReads(arr: Arr) {
         tmdbId: Type.Optional(
           Type.Integer({
             minimum: 1,
-            description: "TMDB id, as Matinee and TMDB have it",
+            description: "TMDB id, as Silo and TMDB have it",
           }),
         ),
         movieId: Type.Optional(movieIdParam),

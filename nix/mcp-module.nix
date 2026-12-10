@@ -76,10 +76,11 @@ in
       description = ''
         Environment file with the MCP server's secrets: BLITZCRANK_MCP_TOKEN
         (required; clients must use the same token), the
-        SONARR_/RADARR_/SABNZBD_ URLs and API keys, and MATINEE_URL with
-        MATINEE_API_KEY, a Matinee API token with only the permissions
-        the server README lists. A service without both its URL and API key
-        is not served. At least one service or media root must be
+        SONARR_/RADARR_/SABNZBD_ URLs and API keys, and SILO_URL with
+        SILO_API_KEY (an unscoped key of a Silo admin account) and
+        SILO_REQUEST_API_KEY (a key of an ordinary account with the
+        requests scope). A service without both its URL and API key is not
+        served; Silo needs SILO_URL and at least one of its keys. At least one service or media root must be
         configured.
       '';
     };
@@ -102,7 +103,7 @@ in
     ];
 
     systemd.services.blitzcrank-mcp = {
-      description = "blitzcrank MCP server for the Matinee/Arr stack";
+      description = "blitzcrank MCP server for the Silo/Arr stack";
       wantedBy = [ "multi-user.target" ];
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];

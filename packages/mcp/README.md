@@ -1,7 +1,7 @@
 # @blitzcrank/mcp
 
 The blitzcrank MCP server. It holds the service credentials and media mounts,
-and gives the agent typed reads and verified writes for Matinee, Sonarr,
+and gives the agent typed reads and verified writes for Silo, Sonarr,
 Radarr, and SABnzbd over MCP Streamable HTTP. The host in `packages/host`
 connects at the start of every run and registers every tool the server lists.
 
@@ -46,14 +46,16 @@ These writes are not destructive:
 
 - Sonarr and Radarr refreshes and rescans
 - retrying, pausing, resuming, or reprioritizing a SABnzbd job
-- `matinee_scan_library`, which queues the same full scan of one library that
-  Matinee's timed scan runs
+- `silo_scan`, which queues the same scan of a library, folder, or file that
+  Silo's library page and autoscan start
 
 Everything else is destructive. Two cases are less obvious. A search is
 destructive, because a search over a season, a series, or items that already
-have files can replace them. `matinee_refresh_title` is destructive, because
-a provider ID in the folder name wins over a match an admin fixed by hand,
-and a title with no match can be reset to its folder name.
+have files can replace them. `silo_refresh_title` is destructive in both its
+modes: `quick` gives unlocked fields the providers' values, and `complete`
+also unlinks the title's files to match them again, which can merge it onto
+another item. Silo's third mode, `reset`, also removes the locked fields that
+hold an admin's edits, so the tool doesn't offer it.
 
 In a `defineWrites` table, an action is destructive unless it sets
 `destructive: false`.
@@ -85,55 +87,53 @@ write still pending upstream after an `unknown` outcome.
 | `BLITZCRANK_MCP_TOKEN`           | yes      | Bearer token the host presents                                             |
 | `BLITZCRANK_MCP_HOST`            | no       | Bind address, default `127.0.0.1`                                          |
 | `BLITZCRANK_MCP_PORT`            | no       | Listen port, default `8485`                                                |
-| `MATINEE_URL`, `MATINEE_API_KEY` | no       | Turns on `matinee_*`. See [Matinee's token](#matinees-token).              |
+| `SILO_URL`, `SILO_API_KEY`       | no       | Turns on the admin `silo_*` tools. See [Silo's keys](#silos-keys).         |
+| `SILO_REQUEST_API_KEY`           | no       | With `SILO_URL`, turns on the three Silo request tools                     |
 | `SONARR_URL`, `SONARR_API_KEY`   | no       | Turns on `sonarr_*`                                                        |
 | `RADARR_URL`, `RADARR_API_KEY`   | no       | Turns on `radarr_*`                                                        |
 | `SABNZBD_URL`, `SABNZBD_API_KEY` | no       | Turns on `sabnzbd_*`                                                       |
 | `BLITZCRANK_MEDIA_ROOTS`         | no       | Colon-separated absolute paths. Turns on `media_probe` and `media_frames`. |
 
-A service with only one of its two settings isn't registered. The server
-refuses to start with an empty token, with no service and no media roots,
-with a service URL that isn't `http` or `https`, or with a media root that is
-relative or `/`.
+A service with only one of its two settings isn't registered; Silo needs
+`SILO_URL` and at least one of its keys. The server refuses to start with an
+empty token, with no service and no media roots, with a service URL that isn't
+`http` or `https`, with the same value in `SILO_API_KEY` and
+`SILO_REQUEST_API_KEY`, or with a media root that is relative or `/`.
 
 Media tools resolve every path with `realpath` before checking it's inside a
 root. They never read from the network.
 
-### Matinee's token
+### Silo's keys
 
-The server sends `MATINEE_API_KEY` as `Authorization: Bearer <token>` on
-every Matinee call. Matinee decides what a call may see and do from both the
-token's permissions and its account's, so a call needs each permission from
-both. [Connect Matinee](../../docs/matinee.md) walks through making the
-token.
+The server sends each key as `Authorization: Bearer <key>` on Silo's native
+API under `/api/v2`. [Connect Silo](../../docs/silo.md) walks through making
+them. A key never appears in a tool result, an error, or a log line, and a
+Silo problem document comes back as its code, title, detail, and field errors.
 
-The token takes exactly these permissions:
+| Key                    | Owner                                  | Tools                                                                                                                                                                                                                                             |
+| ---------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SILO_API_KEY`         | an admin account, unscoped account key | `silo_search`, `silo_title`, `silo_tracks`, `silo_by_provider_id`, `silo_libraries`, `silo_roots`, `silo_unmatched`, `silo_jobs`, `silo_matches`, `silo_requests`, `silo_scan`, `silo_refresh_title`, `silo_identify_title`, `silo_retry_request` |
+| `SILO_REQUEST_API_KEY` | an ordinary account, `requests` scope  | `silo_catalog_search`, `silo_catalog_details`, `silo_ask`                                                                                                                                                                                         |
 
-| Permission           | Used by                                                                       |
-| -------------------- | ----------------------------------------------------------------------------- |
-| `title.read`         | `matinee_search`, `matinee_title`, and the reads before a write               |
-| `title.update`       | `matinee_matches`, `matinee_refresh_title`, `matinee_identify_title`          |
-| `library.read`       | `matinee_libraries`, and the reads before a write                             |
-| `library.scan`       | `matinee_scan_library`                                                        |
-| `media.read`         | `matinee_files`, `matinee_tracks`                                             |
-| `catalog.read`       | `matinee_by_provider_id`, `matinee_catalog_search`, `matinee_catalog_details` |
-| `adminRequest.read`  | `matinee_requests`                                                            |
-| `adminRequest.retry` | `matinee_retry_request`                                                       |
-| `job.read`           | `matinee_jobs`                                                                |
-| `request.create`     | `matinee_ask`                                                                 |
+Before a key's first call on a profile-scoped route, the server reads
+`/account/me` and `/profiles`. Every admin tool fails while `SILO_API_KEY`'s
+account is not an admin, and every request tool fails while
+`SILO_REQUEST_API_KEY`'s account is one: an admin has no request quota. The
+server acts as the admin's primary profile, the only one that sees file paths,
+and as the request account's bound or primary profile, and keeps that choice
+for the life of the process.
 
-It must not hold `all`, `adminRequest.approve`, `adminRequest.decline`, or
-`request.autoApprove`. Without them it approves and declines nothing, and its
-own requests wait for approval. The server doesn't check the token's
-permissions. When one is missing, Matinee answers 403 with its name, and the
-tool reports that as its error.
+An unscoped admin key can do anything a Silo admin can, plugins and settings
+included. This server calls only the endpoints its tools name; that table is
+the key's whole reach. Requests come from the request key's account, under its
+quota and approval rule, and Silo doesn't show who in a chat asked.
 
-Every request the agent makes comes from the token's account. Chats share that
-account's quota, and Matinee doesn't show who asked. The token never appears
-in a tool result or a log line.
+`silo_ask` checks the title's request state and the account's own open
+requests before it sends `POST /requests`, which is not idempotent. Silo
+allows one open request per title, so a title that has one is refused.
 
-Matinee's live sessions, users, and groups have no tool. Every run gets every
-read, and those would show who watches what.
+Silo's live sessions, playback history, users, and access groups have no tool.
+Every run gets every read, and those would show who watches what.
 
 ## Layout
 
@@ -161,9 +161,8 @@ src/
       writes.ts   the defineWrites table
       ...         compaction and helpers, one concern per module
     arr/          what Sonarr and Radarr share: client, tables, helpers
-    matinee/      also links.ts (pasted web links), ask.ts (planning a
-                  request), requests.ts (the admin request queue), and
-                  folder-ids.ts (provider ids in folder names)
+    silo/         also links.ts (pasted web links), ask.ts (the request
+                  key's tools), and requests.ts (the admin request queue)
   media/
     probe.ts frames.ts exec.ts paths.ts
 ```

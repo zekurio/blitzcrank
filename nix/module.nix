@@ -241,7 +241,7 @@ in
         FIRECRAWL_API_KEY when {option}`webProvider` is "firecrawl", and
         provider API keys such as ANTHROPIC_API_KEY when not using OAuth.
 
-        Matinee, Sonarr, Radarr, and SABnzbd credentials do not belong here:
+        Silo, Sonarr, Radarr, and SABnzbd credentials do not belong here:
         only the MCP server holds them.
       '';
     };

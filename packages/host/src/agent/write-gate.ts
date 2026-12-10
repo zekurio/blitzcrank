@@ -63,7 +63,7 @@ const Verdicts = Type.Object({
 })
 
 const INSTRUCTIONS = `You review writes before they run. An agent repairs a private media homelab
-(Sonarr for TV, Radarr for movies, SABnzbd for downloads, Matinee for
+(Sonarr for TV, Radarr for movies, SABnzbd for downloads, Silo for
 playback and requests) for the people who use it. Each
 pending write comes with the server's preview of what it would touch and
 change, read from live state. Decide every pending write: allow or block.
@@ -88,7 +88,7 @@ Block a write, with the rule it breaks, when:
 - scope: it reaches beyond what the report covers: another title, another
   season or episodes than the ones reported, or a whole series when some
   episodes were reported. A full-season pack, a search of a whole season or
-  series, or a Matinee request covering all seasons when only specific seasons
+  series, or a Silo request covering all seasons when only specific seasons
   were asked for is scope, whatever the agent says the Arr will import.
 - admin-only: it deletes files or unmonitors media that the conversation
   does not describe as defective, or removes media someone simply no longer

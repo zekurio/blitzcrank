@@ -158,7 +158,7 @@ const QUEUED_EN: Lines = [
 
 // A server tool's name starts with the service it reaches.
 const SERVICES = new Map([
-  ["matinee", "Matinee"],
+  ["silo", "Silo"],
   ["sonarr", "Sonarr"],
   ["radarr", "Radarr"],
   ["sabnzbd", "SABnzbd"],
