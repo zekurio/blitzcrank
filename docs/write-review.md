@@ -38,7 +38,8 @@ agent read from a service, a file name or a release title for example, can't
 argue with it directly.
 
 Admin status comes from the gateway's check of the sender, never from
-anything the model wrote.
+anything the model wrote. The host blocks Silo issue replies and resolutions
+from non-admins even if the gate model approves them.
 
 ## What it allows and holds
 
@@ -84,7 +85,8 @@ After 3 held writes in a row, or 10 in one run, every further write in that
 run is held.
 
 A review that fails, times out, or comes back without a verdict holds the
-write.
+write. A response must be JSON. Duplicate or unknown decision IDs invalidate
+the entire batch.
 
 ## Seeing decisions
 

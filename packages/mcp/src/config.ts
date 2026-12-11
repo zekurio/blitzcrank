@@ -66,40 +66,33 @@ function service(env: Env, prefix: string): ServiceConfig | undefined {
   const url = env[`${prefix}_URL`]?.trim()
   const apiKey = env[`${prefix}_API_KEY`]?.trim()
   if (!url || !apiKey) return undefined
-  if (!URL.canParse(url) || !/^https?:$/.test(new URL(url).protocol)) {
+  const parsed = URL.parse(url)
+  if (!parsed || !/^https?:$/.test(parsed.protocol)) {
     throw new Error(`${prefix}_URL must be an http(s) URL`)
   }
   return { url: url.replace(/\/+$/, ""), apiKey }
 }
 
-/**
- * `SILO_URL` and `SILO_API_KEY`, plus an optional `SILO_PUBLIC_URL` for
- * user-facing links to Silo's request pages.
- */
 function silo(env: Env): SiloConfig | undefined {
   const base = service(env, "SILO")
-  if (base === undefined) return undefined
-  return { ...base, publicUrl: publicUrl(env, "SILO_PUBLIC_URL") }
-}
+  if (!base) return undefined
 
-/** A user-facing http(s) base URL, with no credentials, query, or fragment. */
-function publicUrl(env: Env, name: string): string | undefined {
-  const raw = env[name]?.trim()
-  if (!raw) return undefined
+  const raw = env.SILO_PUBLIC_URL?.trim()
+  if (!raw) return { ...base, publicUrl: undefined }
   const parsed = URL.parse(raw)
   if (
     parsed === null ||
     !/^https?:$/.test(parsed.protocol) ||
     parsed.username !== "" ||
     parsed.password !== "" ||
-    parsed.search !== "" ||
-    parsed.hash !== ""
+    raw.includes("?") ||
+    raw.includes("#")
   ) {
     throw new Error(
-      `${name} must be an http(s) URL without credentials, query, or fragment`,
+      "SILO_PUBLIC_URL must be an http(s) URL without credentials, query, or fragment",
     )
   }
-  return raw.replace(/\/+$/, "")
+  return { ...base, publicUrl: parsed.href.replace(/\/+$/, "") }
 }
 
 /** A port that silently becomes NaN would bind nowhere useful. */

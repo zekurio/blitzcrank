@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util"
+
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent"
 import { Data, Effect, Option } from "effect"
 import { Type } from "typebox"
@@ -8,12 +10,7 @@ import { logEvent } from "../log.ts"
 import type { McpConnection } from "../mcp/client.ts"
 import { REASON_PARAM, reviewsTool } from "../mcp/tools.ts"
 import type { JsonValue } from "../services/http.ts"
-import type {
-  ConversationTurn,
-  PendingCall,
-  WriteReview,
-  WriteReviewRequest,
-} from "./session.ts"
+import type { PendingCall, WriteReview, WriteReviewRequest } from "./session.ts"
 
 /** The server's read that shows what a write would change. */
 const WRITE_PREVIEW = "write_preview"
@@ -249,17 +246,20 @@ export function createWriteGate(deps: WriteGateDeps): WriteReview {
     deps.mcp.tools.filter(reviewsTool).map((tool) => tool.name),
   )
   const previews = deps.mcp.tools.some((tool) => tool.name === WRITE_PREVIEW)
-  const decisions = new Map<string, Decision>()
+  // A sibling in the same round may execute later. Its approval is single-use.
+  const pendingReviews = new Map<
+    string,
+    { call: PendingCall; preview: string; verdict: Decision }
+  >()
   /** Each decided call by id, with what came of it once it ran. */
   const decided = new Map<string, Decided>()
-  /** What each reviewed call's preview said, so later rounds see its target. */
-  const targets = new Map<string, string>()
   const held = { inARow: 0, total: 0 }
   /** Serializes batches so concurrent codemode writes cannot race on hold limits or decidedThisRun. */
   const queue = { tail: Promise.resolve() }
   interface BatchEntry {
     request: WriteReviewRequest
     resolve: (value: string | undefined) => void
+    reject: (cause: unknown) => void
   }
   const coalescing: {
     items: BatchEntry[]
@@ -301,23 +301,10 @@ export function createWriteGate(deps: WriteGateDeps): WriteReview {
         pending,
         (call) =>
           previewEffect(call, request.signal).pipe(
-            Effect.tap((preview) =>
-              Effect.sync(() => {
-                targets.set(
-                  call.id,
-                  clip(
-                    typeof preview === "string"
-                      ? preview
-                      : JSON.stringify(preview),
-                    DECIDED_PREVIEW_CHARS,
-                  ),
-                )
-              }),
-            ),
-            Effect.map((preview): JsonValue => ({
+            Effect.map((preview) => ({
               id: call.id,
               tool: call.tool,
-              arguments: toJson(withoutReason(call.arguments)),
+              arguments: withoutReason(call.arguments),
               agentReason: reasonOf(call.arguments),
               preview,
             })),
@@ -329,89 +316,93 @@ export function createWriteGate(deps: WriteGateDeps): WriteReview {
           currentMessageSenderIsAdmin: deps.admin,
         },
         currentPrompt: request.prompt,
-        earlierTurns: request.earlier.map(
-          (turn: ConversationTurn): JsonValue => ({
-            role: turn.role,
-            text: turn.text,
-          }),
-        ),
-        decidedThisRun: [...decided.values()].map((entry): JsonValue => ({
-          ...entry,
+        earlierTurns: request.earlier.map((turn) => ({
+          role: turn.role,
+          text: turn.text,
         })),
+        decidedThisRun: [...decided.values()],
         pending: shown,
       })
-      const answer = yield* deps.judge.judgeEffect(input, request.signal)
-      return parseVerdicts(answer, pending)
-    }).pipe(
-      Effect.catch((error: JudgeError) =>
-        Effect.sync(() => {
-          logEvent(
-            "review.unanswered",
-            { runId: deps.runId, thread: deps.thread, reason: error.reason },
-            "error",
-          )
-          return new Map<string, Decision>()
-        }),
-      ),
-    )
+      const verdicts = yield* deps.judge
+        .judgeEffect(input, request.signal)
+        .pipe(
+          Effect.map((answer) => parseVerdicts(answer, pending)),
+          Effect.catch((error: JudgeError) => {
+            logEvent(
+              "review.unanswered",
+              { runId: deps.runId, thread: deps.thread, reason: error.reason },
+              "error",
+            )
+            return Effect.succeed(new Map<string, Decision>())
+          }),
+        )
+      for (const [index, call] of pending.entries()) {
+        const preview = shown[index]!.preview
+        pendingReviews.set(call.id, {
+          call,
+          preview: clip(
+            typeof preview === "string" ? preview : JSON.stringify(preview),
+            DECIDED_PREVIEW_CHARS,
+          ),
+          verdict: decisionFor(
+            call,
+            verdicts.get(call.id),
+            deps.admin,
+            typeof preview === "string" && preview.trim() !== "",
+          ),
+        })
+      }
+    })
 
   const enqueueBatch = (entries: BatchEntry[]) => {
-    const run = queue.tail.then(() => processBatch(entries))
-    queue.tail = run.then(
-      () => undefined,
-      () => undefined,
-    )
+    queue.tail = queue.tail
+      .then(() => processBatch(entries))
+      .catch((cause: unknown) => {
+        for (const entry of entries) entry.reject(cause)
+      })
   }
 
   const flushCoalesced = () => {
-    if (coalescing.timer !== undefined) {
-      clearTimeout(coalescing.timer)
-      coalescing.timer = undefined
-    }
-    if (coalescing.items.length === 0) return
-    const batch = coalescing.items.splice(0, MAX_BATCH)
-    enqueueBatch(batch)
-    if (coalescing.items.length > 0) flushCoalesced()
+    clearTimeout(coalescing.timer)
+    coalescing.timer = undefined
+    enqueueBatch(coalescing.items.splice(0))
   }
 
+  const suspended = () =>
+    held.inARow >= MAX_HELD_IN_A_ROW || held.total >= MAX_HELD
+
   const processBatch = async (entries: BatchEntry[]) => {
-    if (held.inARow >= MAX_HELD_IN_A_ROW || held.total >= MAX_HELD) {
-      for (const entry of entries) entry.resolve(suspendCall(entry.request))
-      return
-    }
-    const uncached = entries.filter(
-      (entry) => !decisions.has(entry.request.call.id),
-    )
-    if (uncached.length > 0) {
-      const first = uncached[0]!
-      const pending =
-        uncached.length === 1
-          ? unreviewedInRound(first.request)
-          : uncached.map((entry) => entry.request.call)
-      const judged = await Effect.runPromise(
-        judgeRoundEffect(pending, first.request),
-      )
-      for (const [id, decision] of judged) decisions.set(id, decision)
+    const first = entries[0]!.request
+    // Only single-call rounds enter the coalescing queue.
+    const pending =
+      entries.length === 1
+        ? unreviewedInRound(first)
+        : entries.map((entry) => entry.request.call)
+    if (!suspended() && pending.length > 0) {
+      await Effect.runPromise(judgeRoundEffect(pending, first))
     }
     for (const entry of entries) {
-      if (held.inARow >= MAX_HELD_IN_A_ROW || held.total >= MAX_HELD) {
+      if (suspended()) {
         entry.resolve(suspendCall(entry.request))
         continue
       }
-      const decision = decisions.get(entry.request.call.id) ?? {
-        allowed: false,
-        rule: "no-verdict" as const,
-        reason: "The review gave no decision for this write.",
-      }
-      decided.set(entry.request.call.id, {
-        tool: entry.request.call.tool,
-        arguments: toJson(withoutReason(entry.request.call.arguments)),
-        preview: targets.get(entry.request.call.id) ?? null,
-        allowed: decision.allowed,
-        rule: decision.rule,
-        outcome: decision.allowed ? "running" : "held",
-      })
-      report(deps, entry.request.call, decision)
+      const call = entry.request.call
+      const review = pendingReviews.get(call.id)
+      pendingReviews.delete(call.id)
+      const decision =
+        review && !decided.has(call.id) && isDeepStrictEqual(review.call, call)
+          ? review.verdict
+          : NO_VERDICT
+      if (!decided.has(call.id))
+        decided.set(call.id, {
+          tool: call.tool,
+          arguments: toJson(withoutReason(call.arguments)),
+          preview: review?.preview ?? null,
+          allowed: decision.allowed,
+          rule: decision.rule,
+          outcome: decision.allowed ? "running" : "held",
+        })
+      report(deps, call, decision)
       if (decision.allowed) {
         held.inARow = 0
         entry.resolve(undefined)
@@ -425,14 +416,13 @@ export function createWriteGate(deps: WriteGateDeps): WriteReview {
     }
   }
 
-  const unreviewedInRound = (request: WriteReviewRequest): PendingCall[] => {
-    const pending = request.round.filter(
-      (call) => reviewed.has(call.tool) && !decisions.has(call.id),
+  const unreviewedInRound = (request: WriteReviewRequest) =>
+    request.round.filter(
+      (call) =>
+        reviewed.has(call.tool) &&
+        !pendingReviews.has(call.id) &&
+        !decided.has(call.id),
     )
-    return pending.some((call) => call.id === request.call.id)
-      ? pending
-      : [...pending, request.call]
-  }
 
   const suspendCall = (request: WriteReviewRequest): string => {
     report(deps, request.call, {
@@ -450,12 +440,12 @@ export function createWriteGate(deps: WriteGateDeps): WriteReview {
       if (entry) entry.outcome = failed ? "failed" : "succeeded"
     },
     check: (request) =>
-      new Promise<string | undefined>((resolve) => {
-        if (request.round.length > 1 || decisions.has(request.call.id)) {
-          enqueueBatch([{ request, resolve }])
+      new Promise<string | undefined>((resolve, reject) => {
+        if (request.round.length > 1 || pendingReviews.has(request.call.id)) {
+          enqueueBatch([{ request, resolve, reject }])
           return
         }
-        coalescing.items.push({ request, resolve })
+        coalescing.items.push({ request, resolve, reject })
         if (coalescing.items.length >= MAX_BATCH) {
           flushCoalesced()
           return
@@ -463,6 +453,35 @@ export function createWriteGate(deps: WriteGateDeps): WriteReview {
         coalescing.timer ??= setTimeout(flushCoalesced, COALESCE_MS)
       }),
   }
+}
+
+const NO_VERDICT: Decision = {
+  allowed: false,
+  rule: "no-verdict",
+  reason: "The review gave no decision for this write.",
+}
+
+function decisionFor(
+  call: PendingCall,
+  verdict: Decision | undefined,
+  admin: boolean,
+  previewed: boolean,
+): Decision {
+  if (call.tool !== "silo_issue_reply" && call.tool !== "silo_issue_resolve")
+    return verdict ?? NO_VERDICT
+  if (!admin)
+    return {
+      allowed: false,
+      rule: "admin-only",
+      reason: "Only an admin can reply to or resolve a Silo issue.",
+    }
+  if (!previewed)
+    return {
+      allowed: false,
+      rule: "unclear-target",
+      reason: "The host could not preview this Silo issue.",
+    }
+  return verdict ?? NO_VERDICT
 }
 
 function report(deps: WriteGateDeps, call: PendingCall, decision: Decision) {
@@ -493,34 +512,25 @@ function parseVerdicts(
   answer: string,
   pending: readonly PendingCall[],
 ): Map<string, Decision> {
-  const start = answer.indexOf("{")
-  const end = answer.lastIndexOf("}")
-  const parsed =
-    start < 0 || end < start
-      ? undefined
-      : parseJson(answer.slice(start, end + 1))
-  const ids = new Set(pending.map((call) => call.id))
+  const parsed = parseJson(answer)
   if (!Check(Verdicts, parsed)) {
     logEvent("review.unparsed", { calls: pending.length }, "error")
     return new Map()
   }
-  return new Map(
-    parsed.decisions
-      .filter((decision) => ids.has(decision.id))
-      .map((decision) => [
-        decision.id,
-        {
-          // A block needs a rule, and an allow names none.
-          allowed: decision.allow && decision.rule === "ok",
-          rule: decision.allow
-            ? decision.rule
-            : decision.rule === "ok"
-              ? "no-verdict"
-              : decision.rule,
-          reason: decision.reason.trim() || "The review gave no reason.",
-        },
-      ]),
-  )
+  const remaining = new Set(pending.map((call) => call.id))
+  if (remaining.size !== pending.length) return new Map()
+  const decisions = new Map<string, Decision>()
+  for (const verdict of parsed.decisions) {
+    // An unknown or repeated id makes the batch ambiguous.
+    if (!remaining.delete(verdict.id)) return new Map()
+    if (verdict.allow !== (verdict.rule === "ok")) continue
+    decisions.set(verdict.id, {
+      allowed: verdict.allow,
+      rule: verdict.rule,
+      reason: verdict.reason.trim() || "The review gave no reason.",
+    })
+  }
+  return decisions
 }
 
 function parseJson(text: string): unknown {

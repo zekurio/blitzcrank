@@ -9,6 +9,7 @@ import {
   stringList,
   type JsonObject,
 } from "../../json.ts"
+import { MAX_TMDB_ID } from "./client.ts"
 
 /*
  * Every Silo result is cut down to an allowlist of fields. Artwork, cast,
@@ -507,9 +508,24 @@ function requestState(state: JsonObject | undefined): JsonObject | null {
 }
 
 /** A TMDB title as Silo's request search lists it. */
-export function compactRequestCard(card: JsonObject): JsonObject {
+export function compactRequestCard(
+  card: JsonObject,
+  publicUrl: string | undefined,
+): JsonObject {
+  const kind = card.media_type
+  const id = card.tmdb_id
+  const link =
+    publicUrl &&
+    (kind === "movie" || kind === "series") &&
+    isNumber(id) &&
+    Number.isInteger(id) &&
+    id > 0 &&
+    id <= MAX_TMDB_ID
+      ? { request_url: `${publicUrl}/title/${kind}/${id}` }
+      : {}
   return {
     ...pick(card, ["media_type", "tmdb_id"]),
+    ...link,
     title: clip(card.title, MAX_NAME_CHARS),
     ...pick(card, [
       "year",
@@ -521,9 +537,12 @@ export function compactRequestCard(card: JsonObject): JsonObject {
   }
 }
 
-export function compactRequestDetail(detail: JsonObject): JsonObject {
+export function compactRequestDetail(
+  detail: JsonObject,
+  publicUrl: string | undefined,
+): JsonObject {
   return {
-    ...compactRequestCard(detail),
+    ...compactRequestCard(detail, publicUrl),
     ...pick(detail, [
       "tvdb_id",
       "imdb_id",
