@@ -52,9 +52,10 @@ export function contentIdParam(description: string) {
   return Type.String({ pattern: CONTENT_ID, description })
 }
 
+export const MAX_TMDB_ID = 2_147_483_647
 export const tmdbIdParam = Type.Integer({
   minimum: 1,
-  maximum: 2_147_483_647,
+  maximum: MAX_TMDB_ID,
   description: "The TMDB id, as Radarr's tmdbId or a Silo request page has it",
 })
 

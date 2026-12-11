@@ -12,7 +12,11 @@ import {
 } from "../../json.ts"
 import { toolCheck, toolFail, type ToolFailure } from "../../tools/errors.ts"
 import { resource } from "../../tools/reads.ts"
-import { fittingCount, listResult } from "../../tools/results.ts"
+import {
+  fittingCount,
+  listResult,
+  MAX_LIST_ITEMS,
+} from "../../tools/results.ts"
 import {
   contentIdParam,
   decimalIdParam,
@@ -51,7 +55,7 @@ import {
   compactVersion,
   titleMatch,
 } from "./compact.ts"
-import { parseLink, requestUrl } from "./links.ts"
+import { parseLink } from "./links.ts"
 import {
   findRequest,
   REQUEST_VIEWS,
@@ -331,19 +335,6 @@ export function readMatchCandidates(
       truncated: response.truncated === true,
     })),
   )
-}
-
-function cardRequestUrl(
-  card: JsonObject,
-  publicUrl: string | undefined,
-): string | undefined {
-  const kind = TITLE_KINDS.find((entry) => entry === card.media_type)
-  return kind !== undefined &&
-    isNumber(card.tmdb_id) &&
-    Number.isInteger(card.tmdb_id) &&
-    card.tmdb_id > 0
-    ? requestUrl(publicUrl, kind, card.tmdb_id)
-    : undefined
 }
 
 export function siloReads(account: SiloAccount) {
@@ -1003,33 +994,29 @@ export function siloReads(account: SiloAccount) {
         page: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
       }),
       run: (params, signal) =>
-        profileCall(account, "/requests/search", {
-          query: {
-            q: params.query,
-            media_type: params.kind ?? "all",
-            page: params.page,
-          },
-          signal,
-          timeoutMs: 45_000,
-        }).pipe(
-          Effect.flatMap((response) =>
-            isJsonObject(response) && Array.isArray(response.results)
-              ? Effect.succeed({
-                  ...listResult(
-                    objectList(response.results).map((card) => {
-                      const url = cardRequestUrl(card, account.publicUrl)
-                      return {
-                        ...compactRequestCard(card),
-                        ...(url !== undefined ? { request_url: url } : {}),
-                      }
-                    }),
-                  ),
-                  page: response.page ?? null,
-                  total_pages: response.total_pages ?? null,
-                })
-              : toolFail("silo returned no request search page"),
-          ),
-        ),
+        Effect.gen(function* () {
+          const response = yield* profileCall(account, "/requests/search", {
+            query: {
+              q: params.query,
+              media_type: params.kind ?? "all",
+              page: params.page,
+            },
+            signal,
+            timeoutMs: 45_000,
+          })
+          if (!isJsonObject(response) || !Array.isArray(response.results)) {
+            return yield* toolFail("silo returned no request search page")
+          }
+          const cards = objectList(response.results)
+          const items = cards
+            .slice(0, MAX_LIST_ITEMS)
+            .map((card) => compactRequestCard(card, account.publicUrl))
+          return {
+            ...listResult(items, { total: cards.length }),
+            page: response.page ?? null,
+            total_pages: response.total_pages ?? null,
+          }
+        }),
     }),
     catalog_details: resource({
       description:
@@ -1041,17 +1028,12 @@ export function siloReads(account: SiloAccount) {
       }),
       run: (params, signal) =>
         requestDetail(account, params.kind, params.tmdbId, signal).pipe(
-          Effect.map((detail) => {
-            const url = requestUrl(
-              account.publicUrl,
-              params.kind,
-              params.tmdbId,
-            )
-            return {
-              ...compactRequestDetail(detail),
-              ...(url !== undefined ? { request_url: url } : {}),
-            }
-          }),
+          Effect.flatMap((detail) =>
+            detail.media_type === params.kind &&
+            detail.tmdb_id === params.tmdbId
+              ? Effect.succeed(compactRequestDetail(detail, account.publicUrl))
+              : toolFail("silo returned a different or unidentified title"),
+          ),
         ),
     }),
   }
