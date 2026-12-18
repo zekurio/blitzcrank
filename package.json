@@ -15,8 +15,9 @@
     "lint": "oxlint .",
     "start": "pnpm --filter blitzcrank start",
     "start:mcp": "pnpm --filter @blitzcrank/mcp start",
+    "test": "pnpm -r --if-present test",
     "typecheck": "pnpm -r typecheck",
-    "verify": "pnpm fmt:check && pnpm lint && pnpm typecheck"
+    "verify": "pnpm fmt:check && pnpm lint && pnpm typecheck && pnpm test"
   },
   "devDependencies": {
     "@types/node": "^24.19.4",

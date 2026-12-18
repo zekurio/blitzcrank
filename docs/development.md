@@ -55,14 +55,23 @@ For a compiled run, `pnpm build` at the root, then
 ## Checks
 
 ```sh
-nix develop -c pnpm verify   # format, lint, typecheck
+nix develop -c pnpm verify   # format, lint, typecheck, host tests
 nix develop -c pnpm build
 nix flake check
 ```
 
-There is no test suite. Run `pnpm verify` before finishing a change, and
-`nix flake check` after touching anything under `nix/`. Flakes only see files
-git tracks, so add new files before checking.
+Run `pnpm verify` before finishing a change, and `nix flake check` after
+touching anything under `nix/` or the lockfile. Flakes only see files git
+tracks, so add new files before checking.
+
+## Pi SDK and catalog updates
+
+The built-in model catalog ships in the pinned `@earendil-works/*` packages,
+and [`.github/dependabot.yml`](../.github/dependabot.yml) opens one grouped PR
+whenever upstream releases a new version. Before merging a bump, review the
+upstream SDK API, recovery, and compaction changes, run `pnpm verify`,
+`pnpm build`, and `pnpm audit`, and refresh the `pnpmDeps` hash in
+[`nix/package.nix`](../nix/package.nix).
 
 ## Lockfile changes
 

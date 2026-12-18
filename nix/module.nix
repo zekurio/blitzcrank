@@ -143,7 +143,7 @@ in
 
     model = lib.mkOption {
       type = lib.types.nonEmptyStr;
-      example = "openai/gpt-6-astra:high";
+      example = "openai/gpt-6.3-astra:medium";
       description = ''
         Required model for runs as provider/model with an optional thinking suffix.
         There is no built-in model choice.

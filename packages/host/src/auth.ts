@@ -37,7 +37,22 @@ export function modelRuntimeOptions(paths: RuntimePaths) {
     modelsPath: paths.modelsPath ? resolve(paths.modelsPath) : null,
     // A custom models.json may be read-only, including in the Nix store.
     modelsStore: new InMemoryModelsStore(),
+    // Keep catalogs pinned to the installed @earendil-works/pi-ai release (plus
+    // any explicit BLITZCRANK_MODELS_PATH) so startup is reproducible offline.
+    allowModelNetwork: false,
   } satisfies CreateModelRuntimeOptions
+}
+
+/** Load the host's model runtime, failing startup on a broken BLITZCRANK_MODELS_PATH. */
+export async function createHostModelRuntime(
+  paths: RuntimePaths,
+): Promise<ModelRuntime> {
+  const runtime = await ModelRuntime.create(modelRuntimeOptions(paths))
+  const configError = runtime.getError()
+  if (configError) {
+    throw new Error(`Invalid model configuration: ${configError}`)
+  }
+  return runtime
 }
 
 function isFileError(error: unknown, code: string): boolean {

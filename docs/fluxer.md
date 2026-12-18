@@ -67,14 +67,16 @@ the instance, so the origin is the only address you set.
 
 ### Triage model
 
-`FLUXER_TRIAGE_MODEL` names a classifier, not a chat model. TypeSafe's Jev
-works, through any of these:
+`FLUXER_TRIAGE_MODEL` names a classifier, not a chat model. Supported built-in
+classifiers include:
 
-| Model                                           | Key                  |
-| ----------------------------------------------- | -------------------- |
-| `opencode/jev-1.13` or `opencode/jev-1.13-free` | `OPENCODE_API_KEY`   |
-| `openrouter/~typesafe/jev-latest`               | `OPENROUTER_API_KEY` |
-| `typesafe/jev-latest`                           | `TYPESAFE_API_KEY`   |
+| Model                                                               | Key                  |
+| ------------------------------------------------------------------- | -------------------- |
+| `opencode/jev-1.13`, `opencode/jev-1.13-free`, `opencode/jev-1.14`  | `OPENCODE_API_KEY`   |
+| `opencode/gpt-6-luna-decision` or `opencode-go/gpt-6-luna-decision` | `OPENCODE_API_KEY`   |
+| `openai/gpt-6-luna` (OpenAI Decisions API; API key only)            | `OPENAI_API_KEY`     |
+| `openrouter/~typesafe/jev-latest`                                   | `OPENROUTER_API_KEY` |
+| `typesafe/jev-latest`                                               | `TYPESAFE_API_KEY`   |
 
 The host refuses to start if the model is unknown or its provider has no key.
 

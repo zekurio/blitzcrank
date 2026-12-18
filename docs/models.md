@@ -7,7 +7,7 @@ medium.
 
 | Variable                  | NixOS option  | Example                           | Job                                           |
 | ------------------------- | ------------- | --------------------------------- | --------------------------------------------- |
-| `BLITZCRANK_MODEL`        | `model`       | `openai/gpt-6-astra:medium`       | Runs the agent                                |
+| `BLITZCRANK_MODEL`        | `model`       | `openai/gpt-6.3-astra:medium`     | Runs the agent                                |
 | `BLITZCRANK_HELPER_MODEL` | `helperModel` | `openai/gpt-5.4-mini:off`         | Names Fluxer threads and other side jobs      |
 | `BLITZCRANK_GATE_MODEL`   | `gateModel`   | `anthropic/claude-haiku-5-5:high` | Reviews [destructive writes](write-review.md) |
 
@@ -51,5 +51,8 @@ option is `services.blitzcrank.authFile`. The file must stay writable because
 the SDK saves refreshed OAuth tokens back to it. Next to it, `.device-id`
 holds a stable installation UUID used at login.
 
-blitzcrank ignores any Pi auth or model config already on the machine. To use
-a custom provider, point `BLITZCRANK_MODELS_PATH` at a models file.
+blitzcrank ignores any Pi auth or model config already on the machine and keeps
+its built-in catalog pinned to the installed `@earendil-works/pi-ai` package
+(with no startup network catalog fetches) so deployments stay reproducible. To
+use a custom provider or override built-in model settings, point
+`BLITZCRANK_MODELS_PATH` at a models file.

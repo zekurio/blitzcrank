@@ -17,7 +17,7 @@ Add `github:zekurio/blitzcrank` as a flake input, then:
 
   services.blitzcrank = {
     enable = true;
-    model = "openai/gpt-6-astra:medium"; # a model your account can use
+    model = "openai/gpt-6.3-astra:medium"; # a model your account can use
     helperModel = "openai/gpt-5.4-mini:off"; # small and fast, names threads
     gateModel = "anthropic/claude-haiku-5-5:high"; # reviews destructive writes
     mcpUrl = "http://127.0.0.1:8485/mcp";

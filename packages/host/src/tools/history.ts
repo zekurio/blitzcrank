@@ -99,9 +99,10 @@ function transcriptText(file: string, terms: readonly string[]): string {
     const schema = db
       .prepare("SELECT version FROM durable_schema WHERE singleton = 1")
       .get()
-    // Version 2 rebuilt only the tasks table. A thread file moves to it the
-    // next time a run opens it, so older threads stay at 1.
-    if (schema?.version !== 1 && schema?.version !== 2)
+    // Versions 2 and 3 changed only tasks, submissions, and documents
+    // (tasks status check and plain-text indexed strings). The entries table
+    // is unchanged; older threads migrate the next time a run opens them.
+    if (schema?.version !== 1 && schema?.version !== 2 && schema?.version !== 3)
       throw new Error("unsupported Durable history schema")
     const candidates = filtered
       ? `AND (${terms.map(() => "instr(lower(record), ?) > 0").join(" OR ")})`

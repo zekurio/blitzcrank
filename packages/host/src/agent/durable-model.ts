@@ -20,7 +20,7 @@ export function parseModelSpec(spec: string): ParsedModelSpec {
   const suffix = spec.match(THINKING_LEVELS)
   const base = suffix ? suffix[1]! : spec
   const slash = base.indexOf("/")
-  if (slash === -1)
+  if (slash <= 0 || slash === base.length - 1)
     throw new Error(`model must be "provider/model[:thinking]", got "${spec}"`)
   return {
     provider: base.slice(0, slash),

@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises"
 import { createServer, type Server } from "node:http"
 import path from "node:path"
 
-import { ModelRuntime } from "@earendil-works/pi-coding-agent"
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent"
 import { McpAuthRequiredError } from "@earendil-works/pi-mcp"
 import {
   Cause,
@@ -18,9 +18,8 @@ import {
 } from "effect"
 
 import { ThreadRunner } from "./agent/runner.ts"
-import { resolveModel } from "./agent/session.ts"
 import { createWriteJudge } from "./agent/write-gate.ts"
-import { modelRuntimeOptions } from "./auth.ts"
+import { createHostModelRuntime } from "./auth.ts"
 import { loadConfig, type Config } from "./config.ts"
 import { Gateways, type GatewayHost, type Intake } from "./gateway.ts"
 import {
@@ -30,7 +29,7 @@ import {
 } from "./gateways/cli/gateway.ts"
 import { loadFluxerConfig } from "./gateways/fluxer/config.ts"
 import { createFluxerGateway } from "./gateways/fluxer/gateway.ts"
-import { createHelper } from "./helper.ts"
+import { createHelper, resolveChatModel } from "./helper.ts"
 import { JobStore } from "./jobs.ts"
 import { connectMcpEffect } from "./mcp/client.ts"
 import { createApp } from "./server.ts"
@@ -48,12 +47,10 @@ const SHUTDOWN_GRACE_MS = 30_000
  * resolved so a typo stops startup.
  */
 function modelRuntimeEffect(config: Config) {
-  return Effect.tryPromise(() =>
-    ModelRuntime.create(modelRuntimeOptions(config)),
-  ).pipe(
+  return Effect.tryPromise(() => createHostModelRuntime(config)).pipe(
     Effect.flatMap((runtime) =>
       Effect.sync(() => {
-        resolveModel(runtime, config.model)
+        resolveChatModel(runtime, config.model, "BLITZCRANK_MODEL")
         return {
           runtime,
           judge: createWriteJudge(runtime, config.gateModel),

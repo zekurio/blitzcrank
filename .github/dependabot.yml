@@ -1,0 +1,19 @@
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "daily"
+    # Keep @earendil-works/* pinned exact in lockstep so upstream Pi SDK and
+    # model catalog updates land in a single reviewable PR. Security updates for
+    # all other dependencies stay enabled through GitHub's security settings.
+    versioning-strategy: "increase"
+    allow:
+      - dependency-name: "@earendil-works/*"
+    groups:
+      pi-sdk:
+        patterns:
+          - "@earendil-works/*"
+    commit-message:
+      prefix: "chore"
+      include: "scope"
