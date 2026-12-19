@@ -1,5 +1,3 @@
-import { text } from "node:stream/consumers"
-
 import { Effect } from "effect"
 
 import type { ReviewRule } from "../../agent/write-gate.ts"
@@ -100,7 +98,7 @@ export function readMessageEffect(
   threads: Pick<Threads, "sessionFile">,
 ): Effect.Effect<Inbound, Error> {
   return Effect.gen(function* () {
-    const body = yield* storageIO(() => text(process.stdin))
+    const body = yield* storageIO(() => Bun.stdin.text())
     const value = yield* Effect.try({
       try: (): unknown => JSON.parse(body),
       catch: () => new Error(USAGE),

@@ -1,11 +1,7 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
-import { fileURLToPath } from "node:url"
 
-import {
-  formatSkillsForPrompt,
-  loadSkillsFromDir,
-  type ModelRuntime,
-} from "@earendil-works/pi-coding-agent"
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent"
 import type { ToolRegistration } from "@earendil-works/pi-durable"
 import { Effect } from "effect"
 
@@ -124,24 +120,115 @@ export interface AgentTurnResult {
   usage: ThreadUsage
   failure?: DurableTurnFailure
 }
-const SKILLS_DIR = path.join(
-  fileURLToPath(new URL("../..", import.meta.url)),
-  "skills",
-)
+function resolveSkillsDir(): string {
+  const execDir = path.dirname(process.execPath)
+  const mainDir = path.dirname(Bun.main)
+  const candidates = [
+    path.resolve(execDir, "../skills"),
+    path.resolve(execDir, "../lib/blitzcrank/skills"),
+    path.resolve(mainDir, "../skills"),
+    path.resolve(mainDir, "skills"),
+    path.resolve(mainDir, "../../skills"),
+  ]
+  return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0]!
+}
+
+const SKILLS_DIR = resolveSkillsDir()
+
+interface DeploymentSkill {
+  name: string
+  description: string
+  filePath: string
+}
 
 /**
- * The deployment's skills, loaded once at startup and filtered per run to the
- * services actually configured on the MCP server.
+ * The deployment's skills, loaded lazily on first run and filtered per run to
+ * the services actually configured on the MCP server. Reads the flat
+ * `skills/<name>/SKILL.md` frontmatter directly without pulling in `yaml` or
+ * the coding-agent CLI.
  */
-const DEPLOYMENT_SKILLS = loadSkillsFromDir({
-  dir: SKILLS_DIR,
-  source: "deployment",
-}).skills.map((skill) => ({
-  ...skill,
-  // Nix store paths change on rebuild. Skill locations are relative to
-  // the read tool's fixed deployment root.
-  filePath: path.relative(SKILLS_DIR, skill.filePath),
-}))
+let cachedDeploymentSkills: DeploymentSkill[] | undefined
+
+function deploymentSkills(): DeploymentSkill[] {
+  if (cachedDeploymentSkills !== undefined) return cachedDeploymentSkills
+  if (!existsSync(SKILLS_DIR)) {
+    cachedDeploymentSkills = []
+    return cachedDeploymentSkills
+  }
+  const loaded: DeploymentSkill[] = []
+  const entries = readdirSync(SKILLS_DIR, { withFileTypes: true }).sort(
+    (a, b) => a.name.localeCompare(b.name),
+  )
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    const skillPath = path.join(SKILLS_DIR, entry.name, "SKILL.md")
+    if (!existsSync(skillPath)) continue
+    const parsed = parseSkillFrontmatter(readFileSync(skillPath, "utf8"))
+    if (parsed === undefined) continue
+    loaded.push({
+      name: parsed.name,
+      description: parsed.description,
+      // Nix store paths change on rebuild. Skill locations are relative to
+      // the read tool's fixed deployment root.
+      filePath: path.posix.join(entry.name, "SKILL.md"),
+    })
+  }
+  cachedDeploymentSkills = loaded
+  return loaded
+}
+
+function parseSkillFrontmatter(
+  content: string,
+): { name: string; description: string } | undefined {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content)
+  if (!match?.[1]) return undefined
+  let name: string | undefined
+  let description: string | undefined
+  for (const line of match[1].split(/\r?\n/)) {
+    const colon = line.indexOf(":")
+    if (colon <= 0) continue
+    const key = line.slice(0, colon).trim()
+    const raw = line.slice(colon + 1).trim()
+    const value =
+      (raw.startsWith('"') && raw.endsWith('"')) ||
+      (raw.startsWith("'") && raw.endsWith("'"))
+        ? raw.slice(1, -1)
+        : raw
+    if (key === "name") name = value
+    if (key === "description") description = value
+  }
+  if (!name || !description) return undefined
+  return { name, description }
+}
+
+function formatSkillsPrompt(skills: readonly DeploymentSkill[]): string {
+  if (skills.length === 0) return ""
+  const lines = [
+    "\n\nThe following skills provide specialized instructions for specific tasks.",
+    "Use the read tool to load a skill's file when the task matches its description.",
+    "Resolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.",
+    "",
+    "<available_skills>",
+  ]
+  for (const skill of skills) {
+    lines.push("  <skill>")
+    lines.push(`    <name>${escapeXml(skill.name)}</name>`)
+    lines.push(`    <description>${escapeXml(skill.description)}</description>`)
+    lines.push(`    <location>${escapeXml(skill.filePath)}</location>`)
+    lines.push("  </skill>")
+  }
+  lines.push("</available_skills>")
+  return lines.join("\n")
+}
+
+function escapeXml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&apos;")
+}
 
 function skillsPromptFor(opts: AgentTurnOptions): string {
   if (opts.builtinRead === false) return ""
@@ -153,7 +240,7 @@ function skillsPromptFor(opts: AgentTurnOptions): string {
   ])
   const hasPrefix = (prefix: string) =>
     [...names].some((name) => name.startsWith(prefix))
-  const relevant = DEPLOYMENT_SKILLS.filter((skill) => {
+  const relevant = deploymentSkills().filter((skill) => {
     if (skill.name === "silo") return hasPrefix("silo_")
     if (skill.name === "sonarr") return hasPrefix("sonarr_")
     if (skill.name === "radarr") return hasPrefix("radarr_")
@@ -166,7 +253,7 @@ function skillsPromptFor(opts: AgentTurnOptions): string {
       )
     return true
   })
-  return relevant.length > 0 ? formatSkillsForPrompt(relevant) : ""
+  return formatSkillsPrompt(relevant)
 }
 
 /** Coding-agent supplies auth and discovery, never execution. */

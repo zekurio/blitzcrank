@@ -1,7 +1,7 @@
 # Develop locally
 
 The repository is a pnpm workspace with two packages, `packages/host` and
-`packages/mcp`. The flake's dev shell (`nix develop`) supplies Node 24,
+`packages/mcp`. The flake's dev shell (`nix develop`) supplies Bun,
 pnpm 11, ffmpeg, and ffprobe. Without Nix, install those yourself. The flake
 also builds the deployment packages.
 
@@ -19,7 +19,7 @@ pnpm install --frozen-lockfile
 cd packages/mcp
 # Write .env with BLITZCRANK_MCP_TOKEN and the service URLs and API keys.
 # README.md in this directory lists every setting.
-pnpm exec tsx watch --env-file=.env src/cli.ts
+bun --watch --env-file=.env src/cli.ts
 ```
 
 The host:
@@ -30,8 +30,8 @@ cd packages/host
 cp .env.example .env
 # Fill in the three models, the FLUXER_* settings, the same
 # BLITZCRANK_MCP_TOKEN, and BLITZCRANK_MCP_URL=http://127.0.0.1:8485/mcp.
-pnpm exec tsx --env-file=.env src/cli.ts auth login openai  # OAuth only
-pnpm exec tsx watch --env-file=.env src/cli.ts
+bun --env-file=.env src/cli.ts auth login openai  # OAuth only
+bun --watch --env-file=.env src/cli.ts
 ```
 
 `blitzcrank run` needs no `FLUXER_*` settings. To try a message without a
@@ -49,8 +49,9 @@ The root scripts `pnpm dev`, `pnpm dev:mcp`, `pnpm start`, `pnpm start:mcp`,
 and `pnpm auth` use whatever environment you exported. With that in place,
 `pnpm auth login openai` signs in.
 
-For a compiled run, `pnpm build` at the root, then
-`node --env-file=.env dist/cli.js` in each package.
+For standalone compiled binaries, run `pnpm build` at the root, then execute
+`./dist/blitzcrank` in `packages/host` and `./dist/blitzcrank-mcp` in
+`packages/mcp` with your environment exported.
 
 ## Checks
 

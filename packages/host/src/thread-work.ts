@@ -139,15 +139,17 @@ export class ThreadWork {
     if (job.status !== "queued" && job.status !== "running") return
     const event = job.payload.event
     const runsAhead = job.payload.runsAhead
-    // Posts while the run waits for its turn, which joins it first.
+    // Posts while the run waits for its turn, which joins it first. When no
+    // earlier run is ahead, nothing is posted and recovery already defaults an
+    // absent `queue-notice` action to `{ id: undefined }`.
     const status = Effect.runFork(
-      this.jobs.actionEffect(
-        job.id,
-        "queue-notice",
-        runsAhead > 0
-          ? this.runner.notifyQueuedEffect(event.thread, runsAhead)
-          : Effect.succeed<Marker>({ id: undefined }),
-      ),
+      runsAhead > 0
+        ? this.jobs.actionEffect(
+            job.id,
+            "queue-notice",
+            this.runner.notifyQueuedEffect(event.thread, runsAhead),
+          )
+        : Effect.succeed<Marker>({ id: undefined }),
     )
     const key = threadKey(event.thread)
     logEvent("run.admitted", {

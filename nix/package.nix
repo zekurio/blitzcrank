@@ -1,11 +1,11 @@
 {
   lib,
   stdenv,
+  bun,
   nodejs,
   pnpm_11,
   pnpmConfigHook,
   fetchPnpmDeps,
-  makeWrapper,
   component ? "host",
 }:
 let
@@ -25,10 +25,10 @@ stdenv.mkDerivation (finalAttrs: {
   src = lib.cleanSource ../.;
 
   nativeBuildInputs = [
+    bun
     nodejs
     pnpm
     pnpmConfigHook
-    makeWrapper
   ];
 
   pnpmDeps = fetchPnpmDeps {
@@ -37,32 +37,27 @@ stdenv.mkDerivation (finalAttrs: {
     inherit (finalAttrs) version src;
     inherit pnpm;
     fetcherVersion = 4;
-    hash = "sha256-RFsWFS4UKKcv02obVdgbGOLnoFi2v9v39eCjIJyu6I8=";
+    hash = "sha256-yP1r+t4bRDdi9m8jVimCM7IefobOXo9mvjy0YiWU1io=";
   };
+
+  # Bun standalone executables append their embedded bytecode bundle to the
+  # ELF binary; strip/patchelf would truncate or corrupt that trailer.
+  dontStrip = true;
+  dontPatchELF = true;
 
   buildPhase = ''
     runHook preBuild
     pnpm --filter ${lib.escapeShellArg workspace} build
-    # Each output needs its own dependency tree, with no links back into the
-    # workspace. Enable pnpm 11's locked deployment path for this command;
-    # neither package has workspace dependencies that would need injection.
-    pnpm --filter ${lib.escapeShellArg workspace} \
-      --config.inject-workspace-packages=true deploy \
-      --prod --offline --ignore-scripts "$TMPDIR/deploy"
     runHook postBuild
   '';
 
   installPhase = ''
     runHook preInstall
-    root=$out/lib/${pname}
-    mkdir -p "$root"
-    cp -r "$TMPDIR/deploy/node_modules" "$root/"
-    cp -r packages/${component}/{dist,package.json} "$root/"
-    ${lib.optionalString isHost ''cp -r packages/host/skills "$root/"''}
-    # pnpm's install state records the build directory and a timestamp.
-    rm -f $root/node_modules/{.modules.yaml,.pnpm-workspace-state-v1.json}
-    makeWrapper ${nodejs}/bin/node $out/bin/${pname} \
-      --add-flags "$root/dist/cli.js"
+    install -Dm755 packages/${component}/dist/${pname} $out/bin/${pname}
+    ${lib.optionalString isHost ''
+      mkdir -p $out/lib/${pname}
+      cp -r packages/host/skills $out/lib/${pname}/
+    ''}
     runHook postInstall
   '';
 

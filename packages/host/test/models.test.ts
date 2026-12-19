@@ -1,9 +1,9 @@
+import { Database } from "bun:sqlite"
+import { afterEach, test } from "bun:test"
 import assert from "node:assert/strict"
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { DatabaseSync } from "node:sqlite"
-import test, { type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
 
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context"
@@ -29,22 +29,26 @@ const HOST_PACKAGE_JSON = fileURLToPath(
   new URL("../package.json", import.meta.url),
 )
 
-async function makeTempDir(t: TestContext): Promise<string> {
+const cleanups: (() => void | Promise<void>)[] = []
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    await cleanups.pop()!()
+  }
+})
+
+async function makeTempDir(): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), "blitzcrank-test-"))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  cleanups.push(() => rm(dir, { recursive: true, force: true }))
   return dir
 }
 
-async function makeReadOnlyModelsFile(
-  t: TestContext,
-  content: string,
-): Promise<string> {
+async function makeReadOnlyModelsFile(content: string): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), "blitzcrank-models-"))
   const file = path.join(dir, "models.json")
   await writeFile(file, content)
   await chmod(file, 0o444)
   await chmod(dir, 0o555)
-  t.after(async () => {
+  cleanups.push(async () => {
     await chmod(dir, 0o755)
     await chmod(file, 0o644)
     await rm(dir, { recursive: true, force: true })
@@ -53,7 +57,6 @@ async function makeReadOnlyModelsFile(
 }
 
 function withEnv(
-  t: TestContext,
   overrides: Readonly<Record<string, string | undefined>>,
 ): void {
   const previous = new Map<string, string | undefined>()
@@ -65,7 +68,7 @@ function withEnv(
     }
     process.env[key] = value
   }
-  t.after(() => {
+  cleanups.push(() => {
     for (const [key, value] of previous) {
       if (value === undefined) {
         delete process.env[key]
@@ -130,8 +133,8 @@ test("parseModelSpec parses thinking suffixes and rejects malformed specs", () =
   assert.throws(() => parseModelSpec("openai/"))
 })
 
-test("modelRuntimeOptions enforces offline reproducible catalog defaults", async (t) => {
-  const dir = await makeTempDir(t)
+test("modelRuntimeOptions enforces offline reproducible catalog defaults", async () => {
+  const dir = await makeTempDir()
   const options = modelRuntimeOptions({ dataDir: dir })
   assert.equal(options.authPath, path.join(dir, "auth.json"))
   assert.equal(options.modelsPath, null)
@@ -139,9 +142,9 @@ test("modelRuntimeOptions enforces offline reproducible catalog defaults", async
   assert.ok(options.modelsStore instanceof InMemoryModelsStore)
 })
 
-test("built-in catalog supports openai/gpt-6.3-astra:medium with no duplicate models", async (t) => {
-  const dir = await makeTempDir(t)
-  withEnv(t, { OPENAI_API_KEY: "sk-test-offline" })
+test("built-in catalog supports openai/gpt-6.3-astra:medium with no duplicate models", async () => {
+  const dir = await makeTempDir()
+  withEnv({ OPENAI_API_KEY: "sk-test-offline" })
   const runtime = await createHostModelRuntime({ dataDir: dir })
   assertNoDuplicateModels(runtime)
 
@@ -172,9 +175,9 @@ test("built-in catalog supports openai/gpt-6.3-astra:medium with no duplicate mo
   )
 })
 
-test("chat and classifier resolution stay distinct including Luna Decisions", async (t) => {
-  const dir = await makeTempDir(t)
-  withEnv(t, {
+test("chat and classifier resolution stay distinct including Luna Decisions", async () => {
+  const dir = await makeTempDir()
+  withEnv({
     OPENAI_API_KEY: "sk-test-offline",
     OPENCODE_API_KEY: "oc-test-offline",
   })
@@ -239,9 +242,9 @@ test("chat and classifier resolution stay distinct including Luna Decisions", as
   )
 })
 
-test("startup resolution rejects missing provider credentials", async (t) => {
-  const dir = await makeTempDir(t)
-  withEnv(t, { OPENAI_API_KEY: undefined, OPENCODE_API_KEY: undefined })
+test("startup resolution rejects missing provider credentials", async () => {
+  const dir = await makeTempDir()
+  withEnv({ OPENAI_API_KEY: undefined, OPENCODE_API_KEY: undefined })
   const runtime = await createHostModelRuntime({ dataDir: dir })
 
   assert.throws(
@@ -259,11 +262,10 @@ test("startup resolution rejects missing provider credentials", async (t) => {
   )
 })
 
-test("custom BLITZCRANK_MODELS_PATH preserves built-in chat, Luna Decisions, and avoids duplicates", async (t) => {
-  const dir = await makeTempDir(t)
+test("custom BLITZCRANK_MODELS_PATH preserves built-in chat, Luna Decisions, and avoids duplicates", async () => {
+  const dir = await makeTempDir()
   // Simulate a read-only Nix store config path.
   const modelsPath = await makeReadOnlyModelsFile(
-    t,
     JSON.stringify({
       providers: {
         openai: {
@@ -299,7 +301,7 @@ test("custom BLITZCRANK_MODELS_PATH preserves built-in chat, Luna Decisions, and
       },
     }),
   )
-  withEnv(t, { OPENAI_API_KEY: "sk-test-offline" })
+  withEnv({ OPENAI_API_KEY: "sk-test-offline" })
   const runtime = await createHostModelRuntime({ dataDir: dir, modelsPath })
   assertNoDuplicateModels(runtime)
 
@@ -344,8 +346,8 @@ test("custom BLITZCRANK_MODELS_PATH preserves built-in chat, Luna Decisions, and
   assert.equal(typeof createTriage(runtime, "openai/gpt-6-luna"), "function")
 })
 
-test("createHostModelRuntime fails fast on malformed BLITZCRANK_MODELS_PATH", async (t) => {
-  const dir = await makeTempDir(t)
+test("createHostModelRuntime fails fast on malformed BLITZCRANK_MODELS_PATH", async () => {
+  const dir = await makeTempDir()
   const modelsPath = path.join(dir, "broken-models.json")
   await writeFile(modelsPath, "{ not valid json")
   await assert.rejects(
@@ -354,8 +356,8 @@ test("createHostModelRuntime fails fast on malformed BLITZCRANK_MODELS_PATH", as
   )
 })
 
-test("thread_history_search reads Durable SQLite schema v3 transcripts", async (t) => {
-  const dir = await makeTempDir(t)
+test("thread_history_search reads Durable SQLite schema v3 transcripts", async () => {
+  const dir = await makeTempDir()
   const sessionsDir = path.join(dir, "sessions")
   const sessionFile = path.join(sessionsDir, "thread-v3.sqlite")
   const runtime = await createHostModelRuntime({ dataDir: dir })
@@ -411,9 +413,11 @@ test("thread_history_search reads Durable SQLite schema v3 transcripts", async (
   }, BACKGROUND_CONTEXT)
   await harness.close(BACKGROUND_CONTEXT)
 
-  const db = new DatabaseSync(sessionFile, { readOnly: true })
+  const db = new Database(sessionFile, { readonly: true })
   const schema = db
-    .prepare("SELECT version FROM durable_schema WHERE singleton = 1")
+    .query<{ version: number }, []>(
+      "SELECT version FROM durable_schema WHERE singleton = 1",
+    )
     .get()
   db.close()
   assert.equal(schema?.version, 3)

@@ -69,19 +69,38 @@ export class ThreadRunner {
       const key = threadKey(thread)
       const channel = this.threads.channel(thread)
       return yield* Effect.gen({ self: this }, function* () {
-        // The reporter sees that work started. The reply rewrites this same
-        // message, and a run that dies first removes it, so a run leaves one
-        // message at most.
-        const shown = yield* this.jobs.actionEffect(
-          runId,
-          "working-notice",
-          showEffect(channel, status, {
-            text: workingMessage(this.config.language),
-            signature: this.anchor,
-            kind: "status",
-          }),
+        const sessionFileRef: SessionFileRef = { current: undefined }
+        const storageFile = this.threads.sessionFile(thread)
+        // Overlap MCP discovery, thread context, session-file check, and the
+        // working notice. Putting MCP first launches its TCP request before
+        // `working-notice` performs its synchronous SQLite fsyncs; recording
+        // `status.id` inside `tap` ensures `onExit` retracts the notice if MCP
+        // or context lookup fails.
+        const [mcp, context, resuming] = yield* Effect.all(
+          [
+            connectMcpEffect(this.config.mcp, { runId, thread: key }),
+            channel.contextEffect(),
+            isFileEffect(storageFile),
+            this.jobs
+              .actionEffect(
+                runId,
+                "working-notice",
+                showEffect(channel, status, {
+                  text: workingMessage(this.config.language),
+                  signature: this.anchor,
+                  kind: "status",
+                }),
+              )
+              .pipe(
+                Effect.tap((shown) =>
+                  Effect.sync(() => {
+                    status.id = shown.id
+                  }),
+                ),
+              ),
+          ],
+          { concurrency: "unbounded" },
         )
-        status.id = shown.id
         // The line then follows the run's tool calls. A recovered run may
         // have begun publishing, and its line may carry the reply already.
         const steps = yield* Queue.sliding<string>(1)
@@ -93,17 +112,6 @@ export class ThreadRunner {
             ? Effect.void
             : followStepsEffect(channel, status, steps, runId)
         ).pipe(Effect.forkScoped)
-        const context = yield* channel.contextEffect()
-        const sessionFileRef: SessionFileRef = { current: undefined }
-        const storageFile = this.threads.sessionFile(thread)
-        const resuming = yield* isFileEffect(storageFile)
-
-        // One connection per run, closed with the scope below. A server that
-        // is down fails the run here, before the model is ever asked.
-        const mcp = yield* connectMcpEffect(this.config.mcp, {
-          runId,
-          thread: key,
-        })
         const web = buildWebProvider(this.config.web)
         const runTools = buildRunTools({
           modelInput: resolveModel(this.modelRuntime, this.config.model).input,
@@ -205,27 +213,36 @@ export class ThreadRunner {
         // Releases the MCP connection when the run exits.
         Effect.scoped,
         Effect.onExit(() =>
-          this.jobs
-            .actionEffect(
+          Effect.suspend(() => {
+            // Once publication began, nothing may retract the status line;
+            // skip journaling a no-op `retract-status` action.
+            if (
+              this.jobs
+                .actions(runId)
+                .some((action) => action.key === "publish-reply")
+            ) {
+              return Effect.void
+            }
+            return this.jobs.actionEffect(
               runId,
               "retract-status",
               this.retractStatusEffect(thread, status, runId),
             )
-            .pipe(
-              Effect.catchCause((cause) =>
-                Effect.sync(() => {
-                  logEvent(
-                    "reply.retract_failed",
-                    {
-                      runId,
-                      thread: key,
-                      error: errorKind(Cause.squash(cause)),
-                    },
-                    "error",
-                  )
-                }),
-              ),
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.sync(() => {
+                logEvent(
+                  "reply.retract_failed",
+                  {
+                    runId,
+                    thread: key,
+                    error: errorKind(Cause.squash(cause)),
+                  },
+                  "error",
+                )
+              }),
             ),
+          ),
         ),
       )
     }).pipe(Effect.uninterruptible)
