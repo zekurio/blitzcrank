@@ -5,15 +5,15 @@
   "description": "Blitzcrank host: the Fluxer gateway and the Pi Durable agent loop",
   "license": "MIT",
   "bin": {
-    "blitzcrank": "./dist/cli.js"
+    "blitzcrank": "./dist/blitzcrank"
   },
   "type": "module",
   "scripts": {
-    "auth": "tsx src/cli.ts auth",
-    "build": "tsc",
-    "dev": "tsx watch src/cli.ts",
-    "start": "node dist/cli.js",
-    "test": "tsx --test test/*.test.ts",
+    "auth": "bun src/cli.ts auth",
+    "build": "bun build.ts",
+    "dev": "bun --watch src/cli.ts",
+    "start": "./dist/blitzcrank",
+    "test": "bun test",
     "typecheck": "tsc -p tsconfig.typecheck.json --noEmit"
   },
   "dependencies": {
@@ -23,10 +23,11 @@
     "@earendil-works/pi-coding-agent": "1.10.0",
     "@earendil-works/pi-durable": "1.10.0",
     "@earendil-works/pi-mcp": "1.10.0",
+    "@effect/platform-bun": "4.1.7",
     "effect": "4.1.7",
     "typebox": "1.4.7"
   },
   "engines": {
-    "node": ">=24.0.0"
+    "bun": ">=1.4.0"
   }
 }

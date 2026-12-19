@@ -1,10 +1,10 @@
 import { Console } from "node:console"
 import { mkdir } from "node:fs/promises"
-import { createServer, type Server } from "node:http"
 import path from "node:path"
 
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent"
 import { McpAuthRequiredError } from "@earendil-works/pi-mcp"
+import { runMain } from "@effect/platform-bun/BunRuntime"
 import {
   Cause,
   Clock,
@@ -32,7 +32,7 @@ import { createFluxerGateway } from "./gateways/fluxer/gateway.ts"
 import { createHelper, resolveChatModel } from "./helper.ts"
 import { JobStore } from "./jobs.ts"
 import { connectMcpEffect } from "./mcp/client.ts"
-import { createApp } from "./server.ts"
+import { startHealthServer, type HealthServer } from "./server.ts"
 import { storageIO } from "./storage.ts"
 import { ThreadWork } from "./thread-work.ts"
 
@@ -42,12 +42,26 @@ import { ThreadWork } from "./thread-work.ts"
  */
 const SHUTDOWN_GRACE_MS = 30_000
 
+function providerIdsOfSpecs(specs: readonly string[]): string[] {
+  return specs.flatMap((spec) => {
+    const slash = spec.indexOf("/")
+    return slash > 0 ? [spec.slice(0, slash)] : []
+  })
+}
+
 /**
  * The model runtime, with the run model and the write review's model
  * resolved so a typo stops startup.
  */
-function modelRuntimeEffect(config: Config) {
-  return Effect.tryPromise(() => createHostModelRuntime(config)).pipe(
+function modelRuntimeEffect(config: Config, extraModelSpecs: string[] = []) {
+  const providers = providerIdsOfSpecs([
+    config.model,
+    config.gateModel,
+    ...extraModelSpecs,
+  ])
+  return Effect.tryPromise(() =>
+    createHostModelRuntime(config, { providers }),
+  ).pipe(
     Effect.flatMap((runtime) =>
       Effect.sync(() => {
         resolveChatModel(runtime, config.model, "BLITZCRANK_MODEL")
@@ -66,7 +80,10 @@ export function startServerEffect(): Effect.Effect<void, unknown> {
     // Read before the model runtime exists, so a missing setting stops the
     // service before anything starts.
     const fluxer = loadFluxerConfig()
-    const models = yield* modelRuntimeEffect(config)
+    const models = yield* modelRuntimeEffect(config, [
+      config.helperModel,
+      fluxer.triageModel,
+    ])
     const runtime = models.runtime
     const judge = models.judge
     const host: GatewayHost = {
@@ -104,25 +121,38 @@ export function startServerEffect(): Effect.Effect<void, unknown> {
     // queue closes. A failed startup closes it too, rather than leaving its
     // connections to the process exit.
     const listening = yield* Scope.make()
-    const shutdown = yield* Effect.gen(function* () {
+    const server = yield* Effect.gen(function* () {
       yield* gateways.listenEffect(intake).pipe(Scope.provide(listening))
       yield* work.restoreEffect()
-      const server = createServer(
-        createApp({ stats: () => ({ queued: work.queue.size }) }),
-      )
-      server.listen(config.port)
-      const stop = installShutdown(server, listening, work, jobs, runtime)
+      const listener = startHealthServer({
+        port: config.port,
+        stats: () => ({ queued: work.queue.size }),
+      })
       yield* admission.open
-      return stop
+      return listener
     }).pipe(
       // Admission never opened, so every message still waiting on it is
       // interrupted before it could act.
       Effect.onError((cause) => Scope.close(listening, Exit.failCause(cause))),
     )
+
     // A host that cannot hear a platform it listens to stops with a failure,
     // so the service manager restarts it instead of leaving it deaf.
-    const error = yield* Deferred.await(gatewayLost)
-    yield* shutdown(`gateway lost (${error.message})`, 1)
+    // BunRuntime.runMain interrupts this await on SIGINT/SIGTERM, running the
+    // graceful shutdown finalizer with the full grace budget.
+    yield* Deferred.await(gatewayLost).pipe(
+      Effect.flatMap((error) =>
+        Effect.fail(new Error(`gateway lost (${error.message})`)),
+      ),
+      Effect.onExit((exit) => {
+        const reason = Exit.isFailure(exit)
+          ? Cause.hasInterruptsOnly(exit.cause)
+            ? "signal received"
+            : String(Cause.squash(exit.cause))
+          : "stopped"
+        return shutdownEffect(reason, server, listening, work, jobs, runtime)
+      }),
+    )
   })
 }
 
@@ -138,12 +168,14 @@ export function runEventEffect(): Effect.Effect<void, unknown> {
     // Stdout carries the run's events and nothing else. The host's log lines,
     // and anything a dependency prints, go to stderr.
     yield* Effect.sync(() => {
-      globalThis.console = new Console(process.stderr)
+      Object.assign(globalThis, { console: new Console(process.stderr) })
     })
     const config = loadConfig()
     const gateways = new Gateways(config.dataDir, [createCliGateway()])
-    const event = yield* readMessageEffect(gateways)
-    const models = yield* modelRuntimeEffect(config)
+    const [event, models] = yield* Effect.all(
+      [readMessageEffect(gateways), modelRuntimeEffect(config)],
+      { concurrency: "unbounded" },
+    )
     const runtime = models.runtime
     const judge = models.judge
     yield* storageIO(() => mkdir(config.dataDir, { recursive: true }))
@@ -181,6 +213,39 @@ export function runEventEffect(): Effect.Effect<void, unknown> {
     if (!completed)
       return yield* Effect.fail(new Error(`Run ${job.id} ${job.status}`))
   }).pipe(Effect.scoped)
+}
+
+export function runServerMain(): void {
+  runMain(startServerEffect(), {
+    disableErrorReporting: true,
+    teardown(exit, onExit) {
+      if (Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause)) {
+        onExit(0)
+        return
+      }
+      console.error("fatal:", Cause.squash(exit.cause))
+      onExit(1)
+    },
+  })
+}
+
+export function runEventMain(): void {
+  runMain(runEventEffect(), {
+    disableErrorReporting: true,
+    teardown(exit, onExit) {
+      if (Exit.isSuccess(exit)) {
+        onExit(0)
+        return
+      }
+      if (Cause.hasInterruptsOnly(exit.cause)) {
+        onExit(130)
+        return
+      }
+      const error = Cause.squash(exit.cause)
+      console.error(error instanceof Error ? error.message : "Command failed.")
+      onExit(1)
+    },
+  })
 }
 
 /** Startup waits this long for a server that is still coming up. */
@@ -232,73 +297,56 @@ function settleCredentialsEffect(runtime: ModelRuntime): Effect.Effect<void> {
 }
 
 /**
- * Stops the service on SIGINT or SIGTERM, and returns the same shutdown for
- * other reasons to stop it. Only the first request runs: it stops listening,
- * the queue, and HTTP, gives runs the grace budget, and exits with `code`.
+ * Stops listening, the queue, and HTTP, gives runs the grace budget, and
+ * settles credentials before the main fiber exits.
  */
-function installShutdown(
-  server: Server,
+function shutdownEffect(
+  reason: string,
+  server: HealthServer,
   listening: Scope.Closeable,
   work: ThreadWork,
   jobs: JobStore,
   runtime: ModelRuntime,
-): (reason: string, code: number) => Effect.Effect<void> {
-  let shuttingDown = false
-  const shutdown = (reason: string, code: number) =>
-    Effect.gen(function* () {
-      if (shuttingDown) {
-        console.warn(`[shutdown] ${reason}; already shutting down`)
-        return
-      }
-      shuttingDown = true
-      console.log(`[shutdown] ${reason}; stopping`)
-      const deadline = (yield* Clock.currentTimeMillis) + SHUTDOWN_GRACE_MS
-      // Listening stops while the queue still takes work: a gateway that is
-      // halfway through admitting a message, such as one that has opened its
-      // Fluxer thread, gets to queue its run.
-      yield* withDeadline(
-        Scope.close(listening, Exit.void),
-        deadline,
-        "[shutdown] gateways did not stop listening in time",
-      )
-      work.queue.close()
-      yield* withDeadline(
-        Effect.callback<void>((resume) => {
-          server.close(() => resume(Effect.void))
-        }),
-        deadline,
-        "[shutdown] http server did not close in time",
-      )
-      yield* withDeadline(
-        work.queue.drainEffect(),
-        deadline,
-        "[shutdown] grace period expired with runs still in flight; exiting anyway",
-      )
-      // A deadline does not interrupt writes. Keep their journal open until the
-      // process exits; closing it under an active tool would lose its outcome.
-      if (work.queue.size === 0) jobs.close()
-      yield* withDeadline(
-        settleCredentialsEffect(runtime),
-        deadline,
-        "[shutdown] credential writes did not settle in time",
-      )
-      console.log("[shutdown] bye")
-      process.exit(code)
-    }).pipe(
-      Effect.catchCause((cause) =>
-        Effect.sync(() => {
-          console.error("[shutdown] failed:", Cause.squash(cause))
-          process.exit(1)
-        }),
-      ),
+): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    console.log(`[shutdown] ${reason}; stopping`)
+    const deadline = (yield* Clock.currentTimeMillis) + SHUTDOWN_GRACE_MS
+    // Listening stops while the queue still takes work: a gateway that is
+    // halfway through admitting a message, such as one that has opened its
+    // Fluxer thread, gets to queue its run.
+    yield* withDeadline(
+      Scope.close(listening, Exit.void),
+      deadline,
+      "[shutdown] gateways did not stop listening in time",
     )
-  // Signal emitters cannot await. This boundary owns and contains the fiber.
-  const onSignal = (signal: NodeJS.Signals): void => {
-    Effect.runFork(shutdown(`${signal} received`, 0))
-  }
-  process.on("SIGINT", onSignal)
-  process.on("SIGTERM", onSignal)
-  return shutdown
+    work.queue.close()
+    yield* withDeadline(
+      Effect.promise(() => server.stop(false)),
+      deadline,
+      "[shutdown] http server did not close in time",
+    )
+    yield* withDeadline(
+      work.queue.drainEffect(),
+      deadline,
+      "[shutdown] grace period expired with runs still in flight; exiting anyway",
+    )
+    // A deadline does not interrupt writes. Keep their journal open until the
+    // process exits; closing it under an active tool would lose its outcome.
+    if (work.queue.size === 0) jobs.close()
+    yield* withDeadline(
+      settleCredentialsEffect(runtime),
+      deadline,
+      "[shutdown] credential writes did not settle in time",
+    )
+    console.log("[shutdown] bye")
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.sync(() => {
+        console.error("[shutdown] failed:", Cause.squash(cause))
+      }),
+    ),
+    Effect.uninterruptible,
+  )
 }
 
 function withDeadline(

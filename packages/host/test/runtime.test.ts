@@ -1,0 +1,140 @@
+import { afterEach, test } from "bun:test"
+import assert from "node:assert/strict"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import path from "node:path"
+
+import { Effect } from "effect"
+
+import { openBunSqliteDatabase } from "../src/agent/bun-sqlite.ts"
+import { JobStore, UncertainActionError } from "../src/jobs.ts"
+
+const cleanups: (() => void | Promise<void>)[] = []
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    await cleanups.pop()!()
+  }
+})
+
+async function makeTempDir(): Promise<string> {
+  const dir = await mkdtemp(path.join(tmpdir(), "blitzcrank-runtime-test-"))
+  cleanups.push(() => rm(dir, { recursive: true, force: true }))
+  return dir
+}
+
+test("BunSqliteDatabase supports transactions, rollback, undefined misses, and read-only mode", async () => {
+  const dir = await makeTempDir()
+  const file = path.join(dir, "durable.sqlite")
+  const db = await openBunSqliteDatabase(file)
+  await db.exec("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+
+  await db.transaction(async (tx) => {
+    await tx.run("INSERT INTO kv(k, v) VALUES (?, ?)", "a", "1")
+    const count = await tx.runCounted(
+      "UPDATE kv SET v = ? WHERE k = ?",
+      "2",
+      "a",
+    )
+    assert.equal(count, 1)
+  })
+  assert.deepEqual(
+    await db.get<{ v: string }>("SELECT v FROM kv WHERE k = ?", "a"),
+    { v: "2" },
+  )
+  assert.equal(
+    await db.get<{ v: string }>("SELECT v FROM kv WHERE k = ?", "missing"),
+    undefined,
+  )
+
+  await assert.rejects(
+    () =>
+      db.transaction(async (tx) => {
+        await tx.run("INSERT INTO kv(k, v) VALUES (?, ?)", "b", "3")
+        throw new Error("boom")
+      }),
+    /boom/,
+  )
+  assert.equal(
+    await db.get<{ v: string }>("SELECT v FROM kv WHERE k = ?", "b"),
+    undefined,
+  )
+  await db.close()
+
+  const ro = await openBunSqliteDatabase(file, { mode: "read-only" })
+  assert.deepEqual(
+    await ro.all<{ k: string; v: string }>("SELECT k, v FROM kv"),
+    [{ k: "a", v: "2" }],
+  )
+  await ro.close()
+})
+
+test("JobStore enforces exclusive ownership, versioned schema reopen, and replay safety", async () => {
+  const dir = await makeTempDir()
+  const dbPath = path.join(dir, "jobs.sqlite")
+  const store = new JobStore(dbPath)
+  try {
+    // Second process opening the same journal must fail immediately.
+    assert.throws(() => new JobStore(dbPath))
+
+    const job = store.create({ hello: "world" }, "job-1")
+    assert.equal(job.status, "queued")
+    assert.deepEqual(store.get("job-1")?.payload, { hello: "world" })
+
+    // Replay-safe action writes result once and replays on subsequent calls.
+    let safeCalls = 0
+    const first = await Effect.runPromise(
+      store.actionEffect(
+        job.id,
+        "safe-step",
+        Effect.sync(() => {
+          safeCalls += 1
+          return { answer: 42 }
+        }),
+        { replaySafe: true },
+      ),
+    )
+    const second = await Effect.runPromise(
+      store.actionEffect(
+        job.id,
+        "safe-step",
+        Effect.sync(() => {
+          safeCalls += 1
+          return { answer: 99 }
+        }),
+        { replaySafe: true },
+      ),
+    )
+    assert.equal(safeCalls, 1)
+    assert.deepEqual(first, { answer: 42 })
+    assert.deepEqual(second, { answer: 42 })
+
+    // Unsafe action that fails leaves an unresolved intent requiring review.
+    await assert.rejects(() =>
+      Effect.runPromise(
+        store.actionEffect(
+          job.id,
+          "unsafe-step",
+          Effect.fail(new Error("network lost")),
+        ),
+      ),
+    )
+    await assert.rejects(
+      () =>
+        Effect.runPromise(
+          store.actionEffect(job.id, "unsafe-step", Effect.succeed("ok")),
+        ),
+      UncertainActionError,
+    )
+  } finally {
+    store.close()
+  }
+
+  // Reopen exercises the versioned fast-path.
+  const reopened = new JobStore(dbPath)
+  try {
+    assert.equal(reopened.pending().length, 1)
+    assert.equal(reopened.actions("job-1").length, 2)
+  } finally {
+    reopened.close()
+  }
+})

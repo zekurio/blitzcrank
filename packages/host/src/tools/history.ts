@@ -1,6 +1,6 @@
+import { Database } from "bun:sqlite"
 import { readdir, realpath, stat } from "node:fs/promises"
 import path from "node:path"
-import { DatabaseSync } from "node:sqlite"
 
 import {
   AssistantEntry,
@@ -93,11 +93,13 @@ function transcriptText(file: string, terms: readonly string[]): string {
   )
   // A deferred read transaction gives one committed WAL snapshot without
   // opening Harness, recovering tasks, changing schema, or checkpointing.
-  const db = new DatabaseSync(file, { readOnly: true, timeout: 100 })
+  const db = new Database(file, { readonly: true })
   try {
-    db.exec("BEGIN")
+    db.run("PRAGMA busy_timeout = 100; BEGIN")
     const schema = db
-      .prepare("SELECT version FROM durable_schema WHERE singleton = 1")
+      .query<{ version: number }, []>(
+        "SELECT version FROM durable_schema WHERE singleton = 1",
+      )
       .get()
     // Versions 2 and 3 changed only tasks, submissions, and documents
     // (tasks status check and plain-text indexed strings). The entries table
@@ -108,7 +110,7 @@ function transcriptText(file: string, terms: readonly string[]): string {
       ? `AND (${terms.map(() => "instr(lower(record), ?) > 0").join(" OR ")})`
       : ""
     const rows = db
-      .prepare(
+      .query<{ record: unknown }, (string | number)[]>(
         `SELECT record FROM entries
          WHERE conversation_id = ?
            AND length(CAST(record AS BLOB)) <= ?

@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs"
-
 import {
   McpAuthRequiredError,
   McpClient,
@@ -9,6 +7,7 @@ import {
 } from "@earendil-works/pi-mcp"
 import { Data, Effect } from "effect"
 
+import manifest from "../../package.json" with { type: "json" }
 import type { McpConfig } from "../config.ts"
 import { errorKind, logEvent } from "../log.ts"
 
@@ -19,12 +18,7 @@ import { errorKind, logEvent } from "../log.ts"
  */
 const CALL_TIMEOUT_MS = 180_000
 
-/** The package root holds package.json next to dist/ and src/ alike. */
-const VERSION = (
-  JSON.parse(
-    readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
-  ) as { version: string }
-).version
+const VERSION = manifest.version
 
 export class McpConnectError extends Data.TaggedError("McpConnectError")<{
   message: string
@@ -71,7 +65,13 @@ async function connect(
   run: { runId: string; thread: string } | undefined,
   signal: AbortSignal,
 ): Promise<McpConnection> {
-  const client = new McpClient({ name: "blitzcrank", version: VERSION })
+  // Stateless MCP 2026-07-28 uses a single `server/discover` request instead
+  // of `initialize` + `notifications/initialized`, cutting one roundtrip per run.
+  const client = new McpClient({
+    name: "blitzcrank",
+    version: VERSION,
+    protocol: "2026-07-28",
+  })
   await client.connect(
     new StreamableHttpTransport({
       url: config.url,

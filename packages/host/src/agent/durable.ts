@@ -1,10 +1,9 @@
-import { createHash } from "node:crypto"
-import { mkdir, realpath } from "node:fs/promises"
+import { realpath } from "node:fs/promises"
 import path from "node:path"
 
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context"
 import { copyJson, type JsonValue } from "@earendil-works/chord/json"
-import { CodemodeSandbox } from "@earendil-works/pi-codemode"
+import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable"
 import {
   AssistantEntry,
   createRegistry,
@@ -33,12 +32,13 @@ import {
 } from "@earendil-works/pi-durable/codemode"
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node"
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite"
-import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node"
 import { createReadTool } from "@earendil-works/pi-durable/tools"
 
 import { errorKind, logEvent } from "../log.ts"
 import { HttpError } from "../services/http.ts"
 import { ToolError } from "../tools/common.ts"
+import { openBunSqliteDatabase } from "./bun-sqlite.ts"
+import { createInlineCodemodeSandbox } from "./codemode-runtime.ts"
 import {
   guardModelRequests,
   parseModelSpec,
@@ -82,16 +82,58 @@ export const DurableRunDoc = defineDocFamily({
 
 export async function openDurableStorage(file: string | undefined) {
   if (file === undefined) return new MemoryStorage()
-  await mkdir(path.dirname(file), { recursive: true })
-  const database = await openNodeSqliteDatabase(file)
-  await database.exec("PRAGMA synchronous = FULL")
+  const database = await openBunSqliteDatabase(file, { synchronous: "FULL" })
   return SqliteStorage.open(database)
+}
+
+/**
+ * Opens thread Durable storage in WAL + `synchronous = NORMAL` (matching
+ * upstream Chord) paired with a `syncBarrier` that upgrades to `FULL` at
+ * every power-loss durability boundary: before and after every unsafe write,
+ * when recording a failure, and during the final `wal_checkpoint(TRUNCATE)`
+ * on `close()` before any reply is published.
+ */
+async function openThreadDurableStorage(file: string | undefined) {
+  if (file === undefined) {
+    return {
+      storage: new MemoryStorage(),
+      syncBarrier: <T>(fn: () => Promise<T>) => fn(),
+    }
+  }
+  const database = await openBunSqliteDatabase(file, { synchronous: "NORMAL" })
+  const storage = await SqliteStorage.open(database)
+  return {
+    storage,
+    syncBarrier: <T>(fn: () => Promise<T>) => database.withFullSync(fn),
+  }
 }
 
 /** Ceiling for a single codemode script run (covers slow release searches). */
 const CODEMODE_TIMEOUT_MS = 180_000
 /** Nested task depth limit when walking back to the issuing assistant turn. */
 const MAX_NESTED_DEPTH = 4
+
+/**
+ * Defers loading the QuickJS runtime and WASM module until the first
+ * `codemode` execution so turns that answer directly pay zero codemode cost.
+ */
+function createLazyCodemodeSandbox(timeoutMs: number): CodemodeSandboxBase {
+  let materialized: CodemodeSandboxBase | undefined
+  const ensure = (): CodemodeSandboxBase => {
+    materialized ??= createInlineCodemodeSandbox(timeoutMs)
+    return materialized
+  }
+  return new Proxy(Object.create(null) as CodemodeSandboxBase, {
+    get(_target, property) {
+      if (property === "close") {
+        return () => materialized?.close() ?? Promise.resolve()
+      }
+      const instance = ensure()
+      const value: unknown = Reflect.get(instance, property)
+      return typeof value === "function" ? value.bind(instance) : value
+    },
+  })
+}
 
 export function durablePolicyFingerprint(
   opts: Pick<
@@ -100,7 +142,7 @@ export function durablePolicyFingerprint(
   >,
   tools: readonly ToolRegistration[],
 ) {
-  return createHash("sha256")
+  return new Bun.CryptoHasher("sha256")
     .update(
       JSON.stringify({
         model: opts.modelSpec,
@@ -154,7 +196,7 @@ export async function runDurableTurn(
   )
   const sandbox =
     namespaces.length > 0
-      ? new CodemodeSandbox({ timeoutMs: CODEMODE_TIMEOUT_MS })
+      ? createLazyCodemodeSandbox(CODEMODE_TIMEOUT_MS)
       : undefined
   const rawCodemode = sandbox
     ? createCodemodeExtension({ sandbox, models: false, inlineBudget: 0 })
@@ -167,7 +209,9 @@ export async function runDurableTurn(
   if (new Set(allTools.map((tool) => tool.name)).size !== allTools.length)
     throw new Error("duplicate trusted tool registration")
   const policy = durablePolicyFingerprint(opts, allTools)
-  const storage = await openDurableStorage(opts.storageFile)
+  const { storage, syncBarrier } = await openThreadDurableStorage(
+    opts.storageFile,
+  )
   let harness: Harness | undefined
   let stopping = opts.signal?.aborted ?? false
   let active = 0
@@ -185,11 +229,13 @@ export async function runDurableTurn(
       throw new Error(failure?.message ?? "Durable run stopped")
   })
 
-  async function gate(api: HookApi | ToolExecutionApi) {
+  async function checkGate(api: HookApi | ToolExecutionApi) {
     const state = await runSnapshot()
-    if (stopping) return "Run stopped"
-    if (failure || state?.failure) return "Run requires operator review"
-    if (state?.policy !== policy) return "Durable policy changed"
+    if (stopping) return { blocked: "Run stopped", state }
+    if (failure || state?.failure)
+      return { blocked: "Run requires operator review", state }
+    if (state?.policy !== policy)
+      return { blocked: "Durable policy changed", state }
     const uncertain = Object.values(state.operations).filter(
       (operation) => operation.unsafe && operation.result === null,
     )
@@ -199,11 +245,11 @@ export async function runDurableTurn(
         message: "A prior write may have run. Operator review is required.",
         toolNames: uncertain.map((operation) => operation.name),
       }
-      return failure.message
+      return { blocked: failure.message, state }
     }
     if ((await roundOf(api)) === undefined)
-      return "Missing tool-round authority"
-    return undefined
+      return { blocked: "Missing tool-round authority", state }
+    return { blocked: undefined, state }
   }
 
   /** The assistant response a tool call (direct or nested in codemode) came in. */
@@ -296,9 +342,9 @@ export async function runDurableTurn(
     api: ToolExecutionApi,
     invocation: Parameters<ToolRegistration["execute"]>[2],
   ) {
-    const blocked = await gate(api)
-    if (blocked) throw new Error(blocked)
-    const prior = (await runSnapshot())?.operations[String(api.taskId)]
+    const checked = await checkGate(api)
+    if (checked.blocked) throw new Error(checked.blocked)
+    const prior = checked.state?.operations[String(api.taskId)]
     if (prior?.result !== null && prior?.result !== undefined) {
       logEvent("tool.replayed", {
         runId: opts.requestId,
@@ -326,7 +372,8 @@ export async function runDurableTurn(
     }
     // Before the start is journaled: a listener that throws stops the call
     // with nothing recorded, so it can never leave a write uncertain.
-    opts.onToolStep?.({ tool: tool.name, write: tool.replay !== "safe" })
+    const replaySafe = tool.replay === "safe"
+    opts.onToolStep?.({ tool: tool.name, write: !replaySafe })
     // Track leaf tools (including nested writes inside codemode), not the
     // outer codemode container itself: an abort can stop JS computation right
     // away while still letting an in-flight write finish its read-back.
@@ -334,21 +381,28 @@ export async function runDurableTurn(
     if (tracked) active += 1
     const started = performance.now()
     try {
-      await api.commit(async (tx) => {
-        const run = await tx.doc(DurableRunDoc, opts.requestId, policy)
-        run.operations[String(api.taskId)] = {
-          name: tool.name,
-          callId: api.callId,
-          // Unsafe unless the tool declares that a rerun cannot write.
-          unsafe: tool.replay !== "safe",
-          result: null,
-        }
-      }, context)
+      // Unsafe tools fsync their intent BEFORE running so even sudden power
+      // loss cannot forget a started write and re-run it on recovery.
+      // Replay-safe tools never become uncertain on crash, so recording the
+      // completed result once avoids redundant WAL barriers.
+      if (!replaySafe) {
+        await syncBarrier(() =>
+          api.commit(async (tx) => {
+            const run = await tx.doc(DurableRunDoc, opts.requestId, policy)
+            run.operations[String(api.taskId)] = {
+              name: tool.name,
+              callId: api.callId,
+              unsafe: true,
+              result: null,
+            }
+          }, context),
+        )
+      }
       logEvent("tool.started", {
         runId: opts.requestId,
         tool: tool.name,
         callId: api.callId,
-        replaySafe: tool.replay === "safe",
+        replaySafe,
       })
       // The host does not cancel the invocation until write and read-back end.
       const returned = await tool
@@ -372,7 +426,7 @@ export async function runDurableTurn(
               runId: opts.requestId,
               tool: tool.name,
               callId: api.callId,
-              status: tool.replay === "safe" ? "failed" : "review_required",
+              status: replaySafe ? "failed" : "review_required",
               durationMs: Math.round(performance.now() - started),
               error: errorKind(cause),
             },
@@ -385,13 +439,25 @@ export async function runDurableTurn(
       if (returned.kind !== undefined)
         throw new Error(`${tool.name} parked, which the host does not support`)
       const result: ToolExecutionResult = returned
-      await api.commit(async (tx) => {
-        const run = await tx.doc(DurableRunDoc, opts.requestId, policy)
-        run.operations[String(api.taskId)]!.result = JSON.stringify(
-          copyJson(result as JsonValue, { omitUndefinedProperties: true }),
-        )
-        if (failure) run.failure = JSON.stringify(failure)
-      }, context)
+      const encoded = JSON.stringify(
+        copyJson(result as JsonValue, { omitUndefinedProperties: true }),
+      )
+      const commitResult = () =>
+        api.commit(async (tx) => {
+          const run = await tx.doc(DurableRunDoc, opts.requestId, policy)
+          run.operations[String(api.taskId)] = {
+            name: tool.name,
+            callId: api.callId,
+            unsafe: !replaySafe,
+            result: encoded,
+          }
+          if (failure) run.failure = JSON.stringify(failure)
+        }, context)
+      if (!replaySafe || failure !== undefined) {
+        await syncBarrier(commitResult)
+      } else {
+        await commitResult()
+      }
       if (opts.review?.reviews(tool.name))
         opts.review.settled(api.callId, result.isError === true)
       logEvent(
@@ -428,8 +494,8 @@ export async function runDurableTurn(
     hooks: [
       hook(ToolTask, {
         beforeTool: async (_call, api) => {
-          const block = await gate(api)
-          return block ? { block } : undefined
+          const { blocked } = await checkGate(api)
+          return blocked ? { block: blocked } : undefined
         },
       }),
       hook(GenerationTask, {
@@ -513,16 +579,12 @@ export async function runDurableTurn(
       context,
     )
     const conversation = await harness.root(context)
-    const existing = await storage.submissionByRequest(
-      conversation.id,
-      opts.requestId,
-      context,
-    )
-    const prior = await runSnapshot()
-    const auth = await opts.modelRuntime.checkAuth(
-      parseModelSpec(opts.modelSpec).provider,
-    )
-    const inspected = await harness.inspect(context)
+    const [existing, prior, auth, inspected] = await Promise.all([
+      storage.submissionByRequest(conversation.id, opts.requestId, context),
+      runSnapshot(),
+      opts.modelRuntime.checkAuth(parseModelSpec(opts.modelSpec).provider),
+      harness.inspect(context),
+    ])
     if (inspected.tasks.length > 0) {
       if (!prior || prior.policy !== policy)
         failure = {
@@ -552,10 +614,15 @@ export async function runDurableTurn(
     }
     if (prior?.failure)
       failure = JSON.parse(prior.failure) as DurableTurnFailure
-    await harness.commit(async (tx) => {
-      const run = await tx.doc(DurableRunDoc, opts.requestId, policy)
-      if (failure) run.failure = JSON.stringify(failure)
-    }, context)
+    if (prior === undefined || failure !== undefined) {
+      const commitRunDoc = () =>
+        harness!.commit(async (tx) => {
+          const run = await tx.doc(DurableRunDoc, opts.requestId, policy)
+          if (failure) run.failure = JSON.stringify(failure)
+        }, context)
+      if (failure !== undefined) await syncBarrier(commitRunDoc)
+      else await commitRunDoc()
+    }
     if (opts.sessionFileRef) opts.sessionFileRef.current = opts.storageFile
     const stop = () => {
       stopping = true
@@ -609,10 +676,12 @@ export async function runDurableTurn(
       const receipt = submission ? await submission.wait(context) : undefined
       if (stopPromise) await stopPromise
       if (failure)
-        await harness.commit(async (tx) => {
-          const run = await tx.doc(DurableRunDoc, opts.requestId, policy)
-          run.failure = JSON.stringify(failure)
-        }, context)
+        await syncBarrier(() =>
+          harness!.commit(async (tx) => {
+            const run = await tx.doc(DurableRunDoc, opts.requestId, policy)
+            run.failure = JSON.stringify(failure)
+          }, context),
+        )
       const answer =
         receipt?.type === "input" && receipt.status === "done"
           ? (await storage.entry(receipt.answer, context))?.entry

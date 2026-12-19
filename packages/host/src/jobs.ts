@@ -1,5 +1,5 @@
+import { Database } from "bun:sqlite"
 import { randomUUID } from "node:crypto"
-import { DatabaseSync } from "node:sqlite"
 
 import { Cause, Effect } from "effect"
 
@@ -38,50 +38,78 @@ function json(value: unknown): string {
 /** One host owns admission and execution. Ownership uses a separate database,
  * so its lifetime lock never holds a transaction on the journal itself. */
 export class JobStore {
-  private readonly db: DatabaseSync
-  private readonly owner: DatabaseSync
+  private readonly db: Database
+  private readonly owner: Database
 
   constructor(path: string) {
-    this.owner = new DatabaseSync(`${path}.owner`)
-    this.owner.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE")
-    this.db = new DatabaseSync(path)
-    this.db.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = FULL;
-      CREATE TABLE IF NOT EXISTS jobs (
-        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-        id TEXT NOT NULL UNIQUE, payload TEXT NOT NULL,
-        createdAt INTEGER NOT NULL, status TEXT NOT NULL, error TEXT
-      );
-      CREATE TABLE IF NOT EXISTS actions (
-        jobId TEXT NOT NULL REFERENCES jobs(id), key TEXT NOT NULL,
-        result TEXT, PRIMARY KEY(jobId, key)
-      );
-      -- Finished jobs stay for review, so without this every lookup of the
-      -- unfinished ones would read the whole history.
-      CREATE INDEX IF NOT EXISTS jobs_unfinished ON jobs(sequence)
-        WHERE status IN ('queued', 'running', 'cancelling');
-    `)
+    this.owner = new Database(`${path}.owner`, { create: true })
+    this.owner.run(
+      "PRAGMA busy_timeout = 0; PRAGMA journal_mode = MEMORY; BEGIN EXCLUSIVE",
+    )
+    this.db = new Database(path, { create: true })
+    const version =
+      this.db.query<{ user_version: number }, []>("PRAGMA user_version").get()
+        ?.user_version ?? 0
+    if (version < 1) {
+      const hasSchema =
+        this.db.query("SELECT 1 FROM sqlite_master LIMIT 1").get() !== null
+      // Switch to WAL under default synchronous=FULL so page 1 persists, then
+      // avoid an extra fsync for empty schema DDL on a brand-new DB before
+      // restoring synchronous=FULL immediately. The first real job insert
+      // fsyncs the WAL with both schema and row frames atomically.
+      this.db.run("PRAGMA journal_mode = WAL;")
+      this.db.run(
+        hasSchema
+          ? "PRAGMA synchronous = FULL;"
+          : "PRAGMA synchronous = NORMAL;",
+      )
+      this.db.run(`
+        BEGIN IMMEDIATE;
+        CREATE TABLE IF NOT EXISTS jobs (
+          sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+          id TEXT NOT NULL UNIQUE, payload TEXT NOT NULL,
+          createdAt INTEGER NOT NULL, status TEXT NOT NULL, error TEXT
+        );
+        CREATE TABLE IF NOT EXISTS actions (
+          jobId TEXT NOT NULL REFERENCES jobs(id), key TEXT NOT NULL,
+          result TEXT, PRIMARY KEY(jobId, key)
+        );
+        -- Finished jobs stay for review, so without this every lookup of the
+        -- unfinished ones would read the whole history.
+        CREATE INDEX IF NOT EXISTS jobs_unfinished ON jobs(sequence)
+          WHERE status IN ('queued', 'running', 'cancelling');
+        PRAGMA user_version = 1;
+        COMMIT;
+      `)
+      if (!hasSchema) this.db.run("PRAGMA synchronous = FULL;")
+      return
+    }
+    this.db.run("PRAGMA synchronous = FULL;")
   }
 
   create<T>(payload: T, id: string = randomUUID()): Job<T> {
     const existing = this.get(id)
     if (existing) return existing as Job<T>
+    const createdAt = Date.now()
     this.db
-      .prepare("INSERT INTO jobs(id,payload,createdAt,status) VALUES(?,?,?,?)")
-      .run(id, json(payload), Date.now(), "queued")
+      .query("INSERT INTO jobs(id,payload,createdAt,status) VALUES(?,?,?,?)")
+      .run(id, json(payload), createdAt, "queued")
     logEvent("job.queued", { runId: id })
-    return this.get(id)! as Job<T>
+    return { id, payload, createdAt, status: "queued" }
   }
 
   get(id: string): Job | undefined {
-    const row = this.db.prepare("SELECT * FROM jobs WHERE id = ?").get(id)
+    const row = this.db
+      .query<Record<string, unknown>, [string]>(
+        "SELECT * FROM jobs WHERE id = ?",
+      )
+      .get(id)
     return row ? this.decode(row) : undefined
   }
 
   pending(): Job[] {
     return this.db
-      .prepare(
+      .query<Record<string, unknown>, []>(
         `SELECT * FROM jobs
          WHERE status IN ('queued', 'running', 'cancelling')
          ORDER BY sequence`,
@@ -91,7 +119,9 @@ export class JobStore {
   }
 
   markRunning(id: string): void {
-    this.mark(id, "running")
+    // Job admission (`queued`) is already fsynced on disk, and recovery treats
+    // `queued` and `running` identically, so this transition needs no barrier.
+    this.withNormalSync(() => this.mark(id, "running"))
   }
   markCompleted(id: string): void {
     this.mark(id, "completed")
@@ -99,7 +129,7 @@ export class JobStore {
   markFailed(id: string, error: unknown): void {
     this.mark(id, "failed", String(error))
     this.db
-      .prepare("UPDATE jobs SET error=? WHERE id=? AND status='cancelling'")
+      .query("UPDATE jobs SET error=? WHERE id=? AND status='cancelling'")
       .run(String(error), id)
     logEvent("job.failure", { runId: id, error: errorKind(error) }, "error")
   }
@@ -108,7 +138,7 @@ export class JobStore {
   }
   markCancelled(id: string): void {
     const changed = this.db
-      .prepare(
+      .query(
         "UPDATE jobs SET status='cancelled',error=NULL WHERE id=? AND status IN ('queued','running','cancelling')",
       )
       .run(id)
@@ -153,14 +183,16 @@ export class JobStore {
       if (!this.get(jobId))
         return Effect.fail(new Error(`Unknown job ${jobId}`))
       const action = this.db
-        .prepare("SELECT result FROM actions WHERE jobId=? AND key=?")
+        .query<{ result: string | null }, [string, string]>(
+          "SELECT result FROM actions WHERE jobId=? AND key=?",
+        )
         .get(jobId, key)
-      if (action?.result !== null && action?.result !== undefined) {
-        const recorded = JSON.parse(String(action.result)) as { value?: T }
+      if (action !== null && action.result !== null) {
+        const recorded = JSON.parse(action.result) as { value?: T }
         logEvent("action.replayed", { runId: jobId, action: key })
         return Effect.succeed(recorded.value as T)
       }
-      if (action && !options.replaySafe) {
+      if (action !== null && !options.replaySafe) {
         logEvent(
           "action.review_required",
           { runId: jobId, action: key },
@@ -168,21 +200,37 @@ export class JobStore {
         )
         return Effect.fail(new UncertainActionError(jobId, key))
       }
-      if (!action)
+      // Replay-safe actions do not require an intent row before running: a
+      // crash before completion simply re-runs them, so persisting only the
+      // completed result avoids an extra synchronous=FULL disk flush.
+      if (action === null && !options.replaySafe) {
         this.db
-          .prepare("INSERT INTO actions(jobId,key) VALUES(?,?)")
+          .query("INSERT INTO actions(jobId,key) VALUES(?,?)")
           .run(jobId, key)
+      }
       logEvent("action.started", {
         runId: jobId,
         action: key,
-        retry: Boolean(action),
+        retry: action !== null,
       })
       return effect.pipe(
         Effect.tap((value) =>
           Effect.sync(() => {
-            this.db
-              .prepare("UPDATE actions SET result=? WHERE jobId=? AND key=?")
-              .run(json({ value }), jobId, key)
+            if (options.replaySafe) {
+              // Replay-safe results can be recomputed after power loss and are
+              // flushed atomically by the next synchronous=FULL barrier.
+              this.withNormalSync(() => {
+                this.db
+                  .query(
+                    "INSERT OR REPLACE INTO actions(jobId,key,result) VALUES(?,?,?)",
+                  )
+                  .run(jobId, key, json({ value }))
+              })
+            } else {
+              this.db
+                .query("UPDATE actions SET result=? WHERE jobId=? AND key=?")
+                .run(json({ value }), jobId, key)
+            }
             logEvent("action.completed", { runId: jobId, action: key })
           }),
         ),
@@ -192,9 +240,11 @@ export class JobStore {
 
   actions(jobId: string): { key: string; completed: boolean }[] {
     return this.db
-      .prepare("SELECT key,result FROM actions WHERE jobId=?")
+      .query<{ key: string; result: string | null }, [string]>(
+        "SELECT key,result FROM actions WHERE jobId=?",
+      )
       .all(jobId)
-      .map((row) => ({ key: String(row.key), completed: row.result !== null }))
+      .map((row) => ({ key: row.key, completed: row.result !== null }))
   }
 
   close(): void {
@@ -202,9 +252,18 @@ export class JobStore {
     this.owner.close()
   }
 
+  private withNormalSync(fn: () => void): void {
+    this.db.run("PRAGMA synchronous = NORMAL;")
+    try {
+      fn()
+    } finally {
+      this.db.run("PRAGMA synchronous = FULL;")
+    }
+  }
+
   private mark(id: string, status: JobStatus, error?: string): void {
     const changed = this.db
-      .prepare(
+      .query(
         "UPDATE jobs SET status=?,error=? WHERE id=? AND status IN ('queued','running')",
       )
       .run(status, error ?? null, id)

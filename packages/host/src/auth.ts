@@ -11,10 +11,12 @@ import {
   ModelRuntime,
   type CreateModelRuntimeOptions,
 } from "@earendil-works/pi-coding-agent"
-import { Data, Effect } from "effect"
+import { runMain } from "@effect/platform-bun/BunRuntime"
+import { Cause, Data, Effect, Exit } from "effect"
 
 import { openAuthTerminal } from "./auth-terminal.ts"
 import type { AuthCommand } from "./cli-command.ts"
+import { withProviderFilter } from "./provider-scope.ts"
 
 export class AuthError extends Data.TaggedError("AuthError")<{
   message: string
@@ -43,11 +45,81 @@ export function modelRuntimeOptions(paths: RuntimePaths) {
   } satisfies CreateModelRuntimeOptions
 }
 
+export interface CreateHostModelRuntimeOptions {
+  /**
+   * Provider IDs the caller can actually invoke. When set, bundled builds only
+   * load matching built-in provider catalogs (plus any provider keys present in
+   * `modelsPath`). Omit to load the full built-in catalog.
+   */
+  providers?: readonly string[] | undefined
+}
+
+/**
+ * Reads provider IDs declared in a JSON `modelsPath` so overlays on built-in
+ * providers always load their base provider. Returns `undefined` when the file
+ * exists but is not plain JSON (e.g. JSONC or syntax error) so the full
+ * catalog loads and `ModelConfig.load` produces the exact diagnostic.
+ */
+async function configuredModelsProviders(
+  modelsPath: string | null,
+): Promise<string[] | undefined> {
+  if (modelsPath === null) return []
+  const text = await readFile(modelsPath, "utf8").then(
+    (value) => ({ ok: true as const, value }),
+    (error: unknown) =>
+      isFileError(error, "ENOENT")
+        ? { ok: true as const, value: null }
+        : { ok: false as const },
+  )
+  if (!text.ok) return undefined
+  if (text.value === null) return []
+  return Promise.resolve(text.value)
+    .then((raw) => JSON.parse(raw) as unknown)
+    .then((parsed) => {
+      if (
+        typeof parsed !== "object" ||
+        parsed === null ||
+        Array.isArray(parsed) ||
+        !("providers" in parsed)
+      ) {
+        return []
+      }
+      const providers = (parsed as { providers?: unknown }).providers
+      if (
+        typeof providers !== "object" ||
+        providers === null ||
+        Array.isArray(providers)
+      ) {
+        return []
+      }
+      return Object.keys(providers)
+    })
+    .then(undefined, () => undefined)
+}
+
+async function resolveProviderFilter(
+  providers: readonly string[] | undefined,
+  modelsPath: string | null,
+): Promise<ReadonlySet<string> | undefined> {
+  if (providers === undefined) return undefined
+  const fromModels = await configuredModelsProviders(modelsPath)
+  if (fromModels === undefined) return undefined
+  return new Set([...providers, ...fromModels])
+}
+
 /** Load the host's model runtime, failing startup on a broken BLITZCRANK_MODELS_PATH. */
 export async function createHostModelRuntime(
   paths: RuntimePaths,
+  options?: CreateHostModelRuntimeOptions,
 ): Promise<ModelRuntime> {
-  const runtime = await ModelRuntime.create(modelRuntimeOptions(paths))
+  const runtimeOptions = modelRuntimeOptions(paths)
+  const filter = await resolveProviderFilter(
+    options?.providers,
+    runtimeOptions.modelsPath,
+  )
+  const runtime = await withProviderFilter(filter, () =>
+    ModelRuntime.create(runtimeOptions),
+  )
   const configError = runtime.getError()
   if (configError) {
     throw new Error(`Invalid model configuration: ${configError}`)
@@ -187,8 +259,17 @@ export function runAuthEffect(
       authPath: process.env.BLITZCRANK_AUTH_PATH,
       modelsPath: process.env.BLITZCRANK_MODELS_PATH,
     })
+    const neededProviders = command.action === "login" ? [command.provider] : []
     const runtime = yield* Effect.tryPromise({
-      try: () => ModelRuntime.create({ ...options, refreshOnCreate: false }),
+      try: async () => {
+        const filter = await resolveProviderFilter(
+          neededProviders,
+          options.modelsPath,
+        )
+        return withProviderFilter(filter, () =>
+          ModelRuntime.create({ ...options, refreshOnCreate: false }),
+        )
+      },
       catch: () =>
         new AuthError({
           message:
@@ -234,5 +315,24 @@ export function runAuthEffect(
     console.log(
       `Logged in to ${command.provider}. Credentials saved to ${options.authPath}.`,
     )
+  })
+}
+
+export function runAuthMain(command: AuthCommand): void {
+  runMain(runAuthEffect(command), {
+    disableErrorReporting: true,
+    teardown(exit, onExit) {
+      if (Exit.isSuccess(exit)) {
+        onExit(0)
+        return
+      }
+      if (Cause.hasInterruptsOnly(exit.cause)) {
+        onExit(130)
+        return
+      }
+      const error = Cause.squash(exit.cause)
+      console.error(error instanceof Error ? error.message : "Command failed.")
+      onExit(1)
+    },
   })
 }

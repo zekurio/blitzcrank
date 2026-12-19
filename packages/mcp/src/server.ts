@@ -1,16 +1,4 @@
-import { createHash, timingSafeEqual } from "node:crypto"
-import http from "node:http"
-
-import { Server } from "@modelcontextprotocol/sdk/server/index.js"
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js"
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js"
-import {
-  CallToolRequestSchema,
-  ErrorCode,
-  ListToolsRequestSchema,
-  McpError,
-} from "@modelcontextprotocol/sdk/types.js"
-import { Data, Effect } from "effect"
+import { timingSafeEqual } from "node:crypto"
 
 import { logEvent } from "./log.ts"
 import { runTool, type ServerTool } from "./tools/tool.ts"
@@ -18,13 +6,44 @@ import { runTool, type ServerTool } from "./tools/tool.ts"
 /** Tool arguments are small; nothing legitimate comes close. */
 const MAX_BODY_BYTES = 1024 * 1024
 
-class RequestRejected extends Data.TaggedError("RequestRejected")<{
-  status: number
-  code: number
-  message: string
-}> {}
+/** Covers slow release searches and write verifications (up to 165s). */
+const IDLE_TIMEOUT_SECONDS = 255
 
-interface ServerOptions {
+const STATELESS_PROTOCOL_VERSION = "2026-07-28"
+const LATEST_PROTOCOL_VERSION = "2025-11-25"
+const SUPPORTED_PROTOCOL_VERSIONS: ReadonlySet<string> = new Set([
+  STATELESS_PROTOCOL_VERSION,
+  LATEST_PROTOCOL_VERSION,
+  "2025-06-18",
+  "2025-03-26",
+  "2024-11-05",
+])
+
+const RPC_PARSE_ERROR = -32700
+const RPC_INVALID_REQUEST = -32600
+const RPC_METHOD_NOT_FOUND = -32601
+const RPC_INVALID_PARAMS = -32602
+const RPC_INTERNAL_ERROR = -32603
+const RPC_CONNECTION_CLOSED = -32000
+
+const TEXT_HEADERS = { "content-type": "text/plain" }
+const JSON_HEADERS = { "content-type": "application/json" }
+const HEALTHZ_INIT: ResponseInit = { status: 200, headers: TEXT_HEADERS }
+const NOT_FOUND_INIT: ResponseInit = { status: 404, headers: TEXT_HEADERS }
+const UNAUTHORIZED_INIT: ResponseInit = {
+  status: 401,
+  headers: {
+    "content-type": "text/plain",
+    "www-authenticate": "Bearer",
+  },
+}
+const JSON_OK_INIT: ResponseInit = { status: 200, headers: JSON_HEADERS }
+const ACCEPTED_INIT: ResponseInit = { status: 202 }
+const AUTH_DIGEST_SCRATCH = new Uint8Array(32)
+
+export interface ServerOptions {
+  host: string
+  port: number
   token: string
   version: string
   tools: readonly ServerTool[]
@@ -32,133 +51,293 @@ interface ServerOptions {
 
 interface Registry {
   tools: Map<string, ServerTool>
-  listed: { tools: Omit<ServerTool, "execute">[] }
+  /** Pre-serialized `tools/list` result payload, immutable for server lifetime. */
+  listedJson: string
+  /** Pre-serialized `server/discover` result payload for MCP 2026-07-28. */
+  discoverJson: string
 }
 
+type JsonRpcId = string | number
+
+interface JsonRpcRequest {
+  jsonrpc: "2.0"
+  id: JsonRpcId
+  method: string
+  params?: Record<string, unknown> | undefined
+}
+
+interface JsonRpcNotification {
+  jsonrpc: "2.0"
+  method: string
+  params?: Record<string, unknown> | undefined
+}
+
+export type HttpServer = Bun.Server<undefined>
+
 /**
- * The listener for `POST /mcp` and `GET /healthz`. Stateless: every request
- * gets its own MCP server and transport over the shared tools, because a
- * stateless transport cannot be reused.
+ * The listener for `POST /mcp` and `GET /healthz`. Stateless Streamable HTTP
+ * JSON-RPC server over the shared tool registry, with zero per-request server
+ * or transport allocation and pre-serialized `tools/list` responses.
  */
-export function createHttpServer(options: ServerOptions): http.Server {
+export function startHttpServer(options: ServerOptions): HttpServer {
   const registry: Registry = {
     tools: new Map(options.tools.map((tool) => [tool.name, tool])),
-    // The tool list never changes, so every tools/list gets the same answer.
-    listed: {
+    listedJson: JSON.stringify({
       tools: options.tools.map((tool) => ({
         name: tool.name,
         description: tool.description,
         inputSchema: tool.inputSchema,
         annotations: tool.annotations,
       })),
-    },
+    }),
+    discoverJson: JSON.stringify({
+      supportedVersions: [...SUPPORTED_PROTOCOL_VERSIONS],
+      capabilities: { tools: {} },
+      _meta: {
+        "io.modelcontextprotocol/serverInfo": {
+          name: "blitzcrank-mcp",
+          version: options.version,
+        },
+      },
+    }),
   }
   const expected = digest(options.token)
-  return http.createServer((req, res) => {
-    // An event emitter cannot await its listener, so failures end here.
-    Effect.runPromise(
-      handleRequest(req, res, registry, expected, options.version),
-    ).then(undefined, (cause: unknown) => {
-      logEvent(
-        "request.failed",
-        { error: cause instanceof Error ? cause.name : "UnknownError" },
-        "error",
-      )
-      if (res.headersSent) return res.destroy()
-      sendRpcError(res, 500, ErrorCode.InternalError, "Internal server error")
-    })
+  return Bun.serve({
+    hostname: options.host,
+    port: options.port,
+    idleTimeout: IDLE_TIMEOUT_SECONDS,
+    // Allow slightly over MAX_BODY_BYTES so we can return a JSON-RPC 413.
+    maxRequestBodySize: MAX_BODY_BYTES + 64 * 1024,
+    fetch(request) {
+      const pathname = pathnameOf(request.url)
+      if (pathname === "/healthz" && request.method === "GET") {
+        return new Response("ok", HEALTHZ_INIT)
+      }
+      return handleMcpRequest(
+        request,
+        pathname,
+        registry,
+        expected,
+        options.version,
+      ).then(undefined, (cause: unknown) => {
+        logEvent(
+          "request.failed",
+          { error: cause instanceof Error ? cause.name : "UnknownError" },
+          "error",
+        )
+        return rpcErrorResponse(
+          500,
+          RPC_INTERNAL_ERROR,
+          "Internal server error",
+          null,
+        )
+      })
+    },
   })
 }
 
-function handleRequest(
-  req: http.IncomingMessage,
-  res: http.ServerResponse,
+async function handleMcpRequest(
+  request: Request,
+  pathname: string,
   registry: Registry,
-  expected: Buffer,
+  expected: Uint8Array,
   version: string,
-): Effect.Effect<void> {
-  return Effect.gen(function* () {
-    const pathname = (req.url ?? "/").split("?", 1)[0]
-    if (pathname === "/healthz" && req.method === "GET") {
-      res.writeHead(200, { "content-type": "text/plain" }).end("ok")
-      return
+): Promise<Response> {
+  if (pathname !== "/mcp") {
+    return new Response("not found", NOT_FOUND_INIT)
+  }
+  if (!authorized(request.headers.get("authorization"), expected)) {
+    return new Response("unauthorized", UNAUTHORIZED_INIT)
+  }
+  // No server-to-client stream and no session to delete.
+  if (request.method !== "POST") {
+    return rpcErrorResponse(
+      405,
+      RPC_CONNECTION_CLOSED,
+      "Method not allowed.",
+      null,
+      { allow: "POST" },
+    )
+  }
+  const contentType = request.headers.get("content-type") ?? ""
+  if (!contentType.toLowerCase().includes("application/json")) {
+    return rpcErrorResponse(
+      415,
+      RPC_CONNECTION_CLOSED,
+      "Unsupported Media Type: Content-Type must be application/json",
+      null,
+    )
+  }
+  const read = await readJsonBody(request)
+  if (!read.ok) return read.response
+  const body = read.body
+  const protocolHeader = request.headers.get("mcp-protocol-version")
+  // Fast path: single JSON-RPC object (avoids array wrapping and filtering).
+  if (!Array.isArray(body)) {
+    const msg = parseMessage(body)
+    if (msg === undefined) {
+      return rpcErrorResponse(
+        400,
+        RPC_INVALID_REQUEST,
+        "Invalid JSON-RPC 2.0 message",
+        null,
+      )
     }
-    if (pathname !== "/mcp") {
-      res.writeHead(404, { "content-type": "text/plain" }).end("not found")
-      return
+    if (
+      msg.method !== "initialize" &&
+      msg.method !== "server/discover" &&
+      protocolHeader !== null &&
+      !SUPPORTED_PROTOCOL_VERSIONS.has(protocolHeader)
+    ) {
+      return rpcErrorResponse(
+        400,
+        RPC_INVALID_REQUEST,
+        `Unsupported protocol version: ${protocolHeader}`,
+        null,
+      )
     }
-    if (!authorized(req.headers.authorization, expected)) {
-      res
-        .writeHead(401, {
-          "content-type": "text/plain",
-          "www-authenticate": "Bearer",
-        })
-        .end("unauthorized")
-      return
+    if (!isRequest(msg)) {
+      return new Response(null, ACCEPTED_INIT)
     }
-    // No server-to-client stream and no session to delete.
-    if (req.method !== "POST") {
-      res.setHeader("allow", "POST")
-      sendRpcError(res, 405, ErrorCode.ConnectionClosed, "Method not allowed.")
-      return
+    const run = {
+      runId: logHeader(request.headers.get("x-blitzcrank-run-id")),
+      thread: logHeader(request.headers.get("x-blitzcrank-thread")),
     }
-    const body = yield* readJsonBody(req)
-    const server = mcpServer(registry, version, {
-      runId: logHeader(req.headers["x-blitzcrank-run-id"]),
-      thread: logHeader(req.headers["x-blitzcrank-thread"]),
-    })
-    // No `sessionIdGenerator` is what makes the transport stateless.
-    const transport = new StreamableHTTPServerTransport({
-      enableJsonResponse: true,
-    })
-    // Closing the transport aborts the signal of a call still in flight.
-    res.on("close", () => {
-      transport.close().then(undefined, logCloseFailure)
-      server.close().then(undefined, logCloseFailure)
-    })
-    // SAFETY: the SDK types its optional callbacks without `| undefined`,
-    // which `exactOptionalPropertyTypes` rejects for its own transport.
-    yield* Effect.promise(() => server.connect(transport as Transport))
-    yield* Effect.promise(() => transport.handleRequest(req, res, body))
-  }).pipe(
-    Effect.catchTag("RequestRejected", (rejected) =>
-      Effect.sync(() => {
-        sendRpcError(res, rejected.status, rejected.code, rejected.message)
-      }),
+    const json = await dispatchRequest(
+      msg,
+      registry,
+      version,
+      run,
+      request.signal,
+    )
+    return new Response(json, JSON_OK_INIT)
+  }
+  if (body.length === 0) {
+    return rpcErrorResponse(
+      400,
+      RPC_INVALID_REQUEST,
+      "Invalid Request: empty batch",
+      null,
+    )
+  }
+  const parsed: (JsonRpcRequest | JsonRpcNotification)[] = []
+  for (const item of body) {
+    const msg = parseMessage(item)
+    if (msg === undefined) {
+      return rpcErrorResponse(
+        400,
+        RPC_INVALID_REQUEST,
+        "Invalid JSON-RPC 2.0 message",
+        null,
+      )
+    }
+    parsed.push(msg)
+  }
+  const isDiscovery = parsed.some(
+    (msg) => msg.method === "initialize" || msg.method === "server/discover",
+  )
+  if (
+    !isDiscovery &&
+    protocolHeader !== null &&
+    !SUPPORTED_PROTOCOL_VERSIONS.has(protocolHeader)
+  ) {
+    return rpcErrorResponse(
+      400,
+      RPC_INVALID_REQUEST,
+      `Unsupported protocol version: ${protocolHeader}`,
+      null,
+    )
+  }
+  const run = {
+    runId: logHeader(request.headers.get("x-blitzcrank-run-id")),
+    thread: logHeader(request.headers.get("x-blitzcrank-thread")),
+  }
+  const requests = parsed.filter(isRequest)
+  if (requests.length === 0) {
+    return new Response(null, ACCEPTED_INIT)
+  }
+  const responses = await Promise.all(
+    requests.map((req) =>
+      dispatchRequest(req, registry, version, run, request.signal),
     ),
   )
+  return new Response(`[${responses.join(",")}]`, JSON_OK_INIT)
 }
 
-function mcpServer(
+async function dispatchRequest(
+  request: JsonRpcRequest,
   registry: Registry,
   version: string,
   run: { runId: string | undefined; thread: string | undefined },
-): Server {
-  const server = new Server(
-    { name: "blitzcrank-mcp", version },
-    { capabilities: { tools: {} } },
-  )
-  server.setRequestHandler(ListToolsRequestSchema, () => registry.listed)
-  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-    const tool = registry.tools.get(request.params.name)
-    if (!tool) {
-      throw new McpError(
-        ErrorCode.InvalidParams,
-        `Unknown tool: ${request.params.name}`,
+  signal: AbortSignal,
+): Promise<string> {
+  const idJson = JSON.stringify(request.id)
+  if (request.method === "tools/list") {
+    return `{"jsonrpc":"2.0","id":${idJson},"result":${registry.listedJson}}`
+  }
+  if (request.method === "server/discover") {
+    return `{"jsonrpc":"2.0","id":${idJson},"result":${registry.discoverJson}}`
+  }
+  if (request.method === "initialize") {
+    const requested = request.params?.protocolVersion
+    const protocolVersion =
+      typeof requested === "string" &&
+      requested !== STATELESS_PROTOCOL_VERSION &&
+      SUPPORTED_PROTOCOL_VERSIONS.has(requested)
+        ? requested
+        : LATEST_PROTOCOL_VERSION
+    return JSON.stringify({
+      jsonrpc: "2.0",
+      id: request.id,
+      result: {
+        protocolVersion,
+        capabilities: { tools: {} },
+        serverInfo: { name: "blitzcrank-mcp", version },
+      },
+    })
+  }
+  if (request.method === "ping") {
+    return `{"jsonrpc":"2.0","id":${idJson},"result":{}}`
+  }
+  if (request.method === "tools/call") {
+    const params = request.params
+    const name = params?.name
+    if (typeof name !== "string") {
+      return rpcErrorJson(
+        RPC_INVALID_PARAMS,
+        "tools/call requires a string tool name",
+        request.id,
+      )
+    }
+    const tool = registry.tools.get(name)
+    if (tool === undefined) {
+      return rpcErrorJson(
+        RPC_INVALID_PARAMS,
+        `Unknown tool: ${name}`,
+        request.id,
+      )
+    }
+    const rawArgs = params?.arguments
+    if (
+      rawArgs !== undefined &&
+      (typeof rawArgs !== "object" ||
+        rawArgs === null ||
+        Array.isArray(rawArgs))
+    ) {
+      return rpcErrorJson(
+        RPC_INVALID_PARAMS,
+        "tools/call arguments must be an object",
+        request.id,
       )
     }
     const started = performance.now()
     const fields = {
       ...run,
       tool: tool.name,
-      requestId: String(extra.requestId).slice(0, 128),
+      requestId: String(request.id).slice(0, 128),
     }
     logEvent("tool.started", fields)
-    const outcome = await runTool(
-      tool,
-      request.params.arguments ?? {},
-      extra.signal,
-    )
+    const outcome = await runTool(tool, rawArgs ?? {}, signal)
     // Arguments may carry paths and titles; never log them.
     logEvent(
       "tool.completed",
@@ -176,91 +355,176 @@ function mcpServer(
     // A protocol error, not a result: the host must not hand an unknown write
     // outcome to the model as an ordinary failure.
     if (outcome.status === "unknown") {
-      throw new McpError(ErrorCode.InternalError, outcome.message)
+      return rpcErrorJson(RPC_INTERNAL_ERROR, outcome.message, request.id)
     }
-    return { ...outcome.result }
-  })
-  return server
+    return JSON.stringify({
+      jsonrpc: "2.0",
+      id: request.id,
+      result: outcome.result,
+    })
+  }
+  return rpcErrorJson(
+    RPC_METHOD_NOT_FOUND,
+    `Method not found: ${request.method}`,
+    request.id,
+  )
+}
+
+function parseMessage(
+  value: unknown,
+): JsonRpcRequest | JsonRpcNotification | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return undefined
+  }
+  const record = value as Record<string, unknown>
+  if (record.jsonrpc !== "2.0" || typeof record.method !== "string") {
+    return undefined
+  }
+  const params = record.params
+  if (
+    params !== undefined &&
+    (typeof params !== "object" || params === null || Array.isArray(params))
+  ) {
+    return undefined
+  }
+  if (!("id" in record) || record.id === undefined) {
+    return {
+      jsonrpc: "2.0",
+      method: record.method,
+      ...(params !== undefined
+        ? { params: params as Record<string, unknown> }
+        : {}),
+    }
+  }
+  if (typeof record.id !== "string" && typeof record.id !== "number") {
+    return undefined
+  }
+  return {
+    jsonrpc: "2.0",
+    id: record.id,
+    method: record.method,
+    ...(params !== undefined
+      ? { params: params as Record<string, unknown> }
+      : {}),
+  }
+}
+
+function isRequest(
+  message: JsonRpcRequest | JsonRpcNotification,
+): message is JsonRpcRequest {
+  return "id" in message
+}
+
+function pathnameOf(rawUrl: string): string {
+  const pathStart = rawUrl.indexOf("/", rawUrl.indexOf("://") + 3)
+  if (pathStart === -1) return "/"
+  const queryStart = rawUrl.indexOf("?", pathStart)
+  return queryStart === -1
+    ? rawUrl.slice(pathStart)
+    : rawUrl.slice(pathStart, queryStart)
 }
 
 /** Correlation is supplied by an authenticated client, but is still bounded. */
-function logHeader(value: string | string[] | undefined): string | undefined {
-  return typeof value === "string" && /^[a-zA-Z0-9_:-]{1,160}$/.test(value)
+function logHeader(value: string | null): string | undefined {
+  return value !== null && /^[a-zA-Z0-9_:-]{1,160}$/.test(value)
     ? value
     : undefined
 }
 
 /** Hashing first makes the comparison constant-time for any token length. */
-function authorized(header: string | undefined, expected: Buffer): boolean {
-  const match = /^Bearer +(.+)$/i.exec(header ?? "")
-  if (!match?.[1]) return false
-  return timingSafeEqual(digest(match[1]), expected)
+function authorized(header: string | null, expected: Uint8Array): boolean {
+  if (header === null || header.length <= 7) return false
+  const token = header.startsWith("Bearer ")
+    ? header.slice(7).trimStart()
+    : (/^Bearer +(.+)$/i.exec(header)?.[1] ?? "")
+  if (!token) return false
+  Bun.SHA256.hash(token, AUTH_DIGEST_SCRATCH)
+  return timingSafeEqual(AUTH_DIGEST_SCRATCH, expected)
 }
 
-function digest(token: string): Buffer {
-  return createHash("sha256").update(token).digest()
+function digest(token: string): Uint8Array {
+  const out = new Uint8Array(32)
+  Bun.SHA256.hash(token, out)
+  return out
 }
 
-function readJsonBody(
-  req: http.IncomingMessage,
-): Effect.Effect<unknown, RequestRejected> {
-  return Effect.gen(function* () {
-    const text = yield* Effect.tryPromise({
-      try: async () => {
-        const chunks: Buffer[] = []
-        let size = 0
-        // An oversized body is drained, not buffered: leaving the loop early
-        // would destroy the socket before the 413 could be sent.
-        for await (const chunk of req as AsyncIterable<Buffer>) {
-          size += chunk.length
-          if (size <= MAX_BODY_BYTES) chunks.push(chunk)
-        }
-        if (size > MAX_BODY_BYTES) return undefined
-        return Buffer.concat(chunks).toString("utf8")
-      },
-      catch: () =>
-        new RequestRejected({
-          status: 400,
-          code: ErrorCode.ParseError,
-          message: "Request body could not be read",
-        }),
-    })
-    if (text === undefined) {
-      return yield* Effect.fail(
-        new RequestRejected({
-          status: 413,
-          code: ErrorCode.InvalidRequest,
-          message: `Request body exceeds ${MAX_BODY_BYTES} bytes`,
-        }),
-      )
+type BodyResult =
+  | { ok: true; body: unknown }
+  | { ok: false; response: Response }
+
+async function readJsonBody(request: Request): Promise<BodyResult> {
+  const contentLength = Number(request.headers.get("content-length"))
+  if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
+    return {
+      ok: false,
+      response: rpcErrorResponse(
+        413,
+        RPC_INVALID_REQUEST,
+        `Request body exceeds ${MAX_BODY_BYTES} bytes`,
+        null,
+      ),
     }
-    return yield* Effect.try({
-      try: (): unknown => JSON.parse(text),
-      catch: () =>
-        new RequestRejected({
-          status: 400,
-          code: ErrorCode.ParseError,
-          message: "Parse error: request body is not JSON",
-        }),
-    })
-  })
+  }
+  let text: string
+  try {
+    text = await request.text()
+  } catch {
+    return {
+      ok: false,
+      response: rpcErrorResponse(
+        400,
+        RPC_PARSE_ERROR,
+        "Request body could not be read",
+        null,
+      ),
+    }
+  }
+  if (Buffer.byteLength(text) > MAX_BODY_BYTES) {
+    return {
+      ok: false,
+      response: rpcErrorResponse(
+        413,
+        RPC_INVALID_REQUEST,
+        `Request body exceeds ${MAX_BODY_BYTES} bytes`,
+        null,
+      ),
+    }
+  }
+  try {
+    return { ok: true, body: JSON.parse(text) as unknown }
+  } catch {
+    return {
+      ok: false,
+      response: rpcErrorResponse(
+        400,
+        RPC_PARSE_ERROR,
+        "Parse error: request body is not JSON",
+        null,
+      ),
+    }
+  }
 }
 
-function sendRpcError(
-  res: http.ServerResponse,
+function rpcErrorJson(
+  code: number,
+  message: string,
+  id: JsonRpcId | null,
+): string {
+  return JSON.stringify({ jsonrpc: "2.0", error: { code, message }, id })
+}
+
+function rpcErrorResponse(
   status: number,
   code: number,
   message: string,
-): void {
-  res
-    .writeHead(status, { "content-type": "application/json" })
-    .end(JSON.stringify({ jsonrpc: "2.0", error: { code, message }, id: null }))
-}
-
-function logCloseFailure(cause: unknown): void {
-  logEvent(
-    "transport.close_failed",
-    { error: cause instanceof Error ? cause.name : "UnknownError" },
-    "warn",
-  )
+  id: JsonRpcId | null,
+  extraHeaders?: Record<string, string>,
+): Response {
+  return new Response(rpcErrorJson(code, message, id), {
+    status,
+    headers: {
+      ...JSON_HEADERS,
+      ...extraHeaders,
+    },
+  })
 }

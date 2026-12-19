@@ -1,47 +1,37 @@
-import { Cause, Effect } from "effect"
-
-import { CLI_HELP, parseCommand } from "./cli-command.ts"
+import { CLI_HELP, parseCommand, type Command } from "./cli-command.ts"
 
 const args = process.argv.slice(2)
-const command = Effect.try({
-  try: () => parseCommand(args),
-  catch: (error) => error,
-}).pipe(
-  Effect.flatMap((command) => {
-    if (command.kind === "help") {
-      return Effect.sync(() => console.log(CLI_HELP))
-    }
-    if (command.kind === "server") {
-      return Effect.promise(() => import("./index.ts")).pipe(
-        Effect.flatMap((server) => server.startServerEffect()),
-      )
-    }
-    if (command.kind === "run") {
-      return Effect.promise(() => import("./index.ts")).pipe(
-        Effect.flatMap((host) => host.runEventEffect()),
-      )
-    }
-    return Effect.promise(() => import("./auth.ts")).pipe(
-      Effect.flatMap((auth) => auth.runAuthEffect(command.command)),
-    )
-  }),
-)
 
-Effect.runFork(
-  command.pipe(
-    Effect.catchCause((cause) =>
-      Effect.sync(() => {
-        const error = Cause.squash(cause)
-        // Partial service startup can already own cron/queue handles.
-        if (args.length === 0) {
-          console.error("fatal:", error)
-          process.exit(1)
-        }
-        console.error(
-          error instanceof Error ? error.message : "Command failed.",
-        )
-        process.exitCode = 1
-      }),
-    ),
-  ),
-)
+function parseOrExit(): Command | undefined {
+  try {
+    return parseCommand(args)
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : "Command failed.")
+    process.exitCode = 1
+    return undefined
+  }
+}
+
+const command = parseOrExit()
+if (command !== undefined) {
+  if (command.kind === "help") {
+    console.log(CLI_HELP)
+  } else {
+    void dispatch(command)
+  }
+}
+
+async function dispatch(selected: Exclude<Command, { kind: "help" }>) {
+  if (selected.kind === "server") {
+    const server = await import("./index.ts")
+    server.runServerMain()
+    return
+  }
+  if (selected.kind === "run") {
+    const host = await import("./index.ts")
+    host.runEventMain()
+    return
+  }
+  const auth = await import("./auth.ts")
+  auth.runAuthMain(selected.command)
+}

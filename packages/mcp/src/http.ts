@@ -74,73 +74,120 @@ export type JsonValue =
   | JsonValue[]
   | { [key: string]: JsonValue | undefined }
 
+function buildRequestUrl(
+  baseUrl: string,
+  path: string,
+  query: JsonRequestOptions["query"],
+): string {
+  const base = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`
+  const rel = path.startsWith("/") ? path.slice(1) : path
+  if (rel.includes("..") || rel.includes("://")) {
+    const url = new URL(rel, base)
+    if (query !== undefined) {
+      for (const [key, value] of Object.entries(query)) {
+        if (value !== undefined) url.searchParams.set(key, String(value))
+      }
+    }
+    return url.toString()
+  }
+  const joined = `${base}${rel}`
+  if (query === undefined) return joined
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined) params.set(key, String(value))
+  }
+  const encoded = params.toString()
+  if (!encoded) return joined
+  return `${joined}${joined.includes("?") ? "&" : "?"}${encoded}`
+}
+
+function buildRequestHeaders(
+  input: JsonRequestOptions["headers"],
+  hasBody: boolean,
+): Headers | Record<string, string> {
+  if (input instanceof Headers) {
+    const headers = new Headers(input)
+    headers.set("accept", "application/json")
+    if (hasBody) headers.set("content-type", "application/json")
+    return headers
+  }
+  return {
+    ...input,
+    accept: "application/json",
+    ...(hasBody ? { "content-type": "application/json" } : {}),
+  }
+}
+
+function isJsonRequestError(cause: unknown): cause is JsonRequestError {
+  return (
+    cause instanceof HttpError ||
+    cause instanceof HttpRequestError ||
+    cause instanceof HttpResponseError ||
+    cause instanceof HttpTimeoutError
+  )
+}
+
 /** No retries: even GET can mutate state in SABnzbd. */
 export function jsonRequestEffect<T = JsonValue>(
   baseUrl: string,
   path: string,
   opts: JsonRequestOptions = {},
 ): Effect.Effect<T, JsonRequestError> {
-  return Effect.gen(function* () {
-    const timeoutMs = opts.timeoutMs ?? 30_000
-    const prepared = yield* Effect.try({
-      try: () => {
-        const url = new URL(
-          path.replace(/^\//, ""),
-          baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`,
-        )
-        for (const [key, value] of Object.entries(opts.query ?? {})) {
-          if (value !== undefined) url.searchParams.set(key, String(value))
-        }
+  return Effect.tryPromise({
+    try: async (effectSignal) => {
+      const timeoutMs = opts.timeoutMs ?? 30_000
+      const url = buildRequestUrl(baseUrl, path, opts.query)
+      const hasBody = opts.body !== undefined
+      const timeoutSignal = AbortSignal.timeout(timeoutMs)
+      const signal = opts.signal
+        ? AbortSignal.any([effectSignal, opts.signal, timeoutSignal])
+        : AbortSignal.any([effectSignal, timeoutSignal])
+      const init: RequestInit = {
+        method: opts.method ?? "GET",
+        headers: buildRequestHeaders(opts.headers, hasBody),
+        signal,
+        ...(hasBody ? { body: JSON.stringify(opts.body) } : {}),
+      }
 
-        const headers = new Headers(opts.headers)
-        headers.set("accept", "application/json")
-        if (opts.body !== undefined) {
-          headers.set("content-type", "application/json")
-        }
-        const request: RequestInit = { method: opts.method ?? "GET", headers }
-        if (opts.body !== undefined) request.body = JSON.stringify(opts.body)
-        return { url, request }
-      },
-      catch: (cause) => new HttpRequestError({ cause }),
-    })
-
-    // Keep fetch and body consumption inside the same abort lifetime.
-    const response = yield* Effect.tryPromise({
-      try: async (signal) => {
-        const res = await fetch(prepared.url, {
-          ...prepared.request,
-          signal: opts.signal ? AbortSignal.any([signal, opts.signal]) : signal,
+      // Keep fetch and body consumption inside the same abort lifetime.
+      const fetched = await fetch(url, init)
+        .then(async (res) => {
+          const type = res.headers.get("content-type") ?? "no content type"
+          if (opts.jsonOnly === true && res.ok && !/json/i.test(type)) {
+            await res.body?.cancel()
+            throw new Error(`expected a JSON response, got ${type}`)
+          }
+          return { res, text: await res.text() }
         })
-        const type = res.headers.get("content-type") ?? "no content type"
-        if (opts.jsonOnly === true && res.ok && !/json/i.test(type)) {
-          await res.body?.cancel()
-          throw new Error(`expected a JSON response, got ${type}`)
-        }
-        return { res, text: await res.text() }
-      },
-      catch: (cause) => new HttpRequestError({ cause }),
-    }).pipe(
-      Effect.timeoutOrElse({
-        duration: timeoutMs,
-        orElse: () => Effect.fail(new HttpTimeoutError({ timeoutMs })),
-      }),
-    )
+        .then(undefined, (cause: unknown) => {
+          if (
+            timeoutSignal.aborted &&
+            !effectSignal.aborted &&
+            !opts.signal?.aborted
+          ) {
+            throw new HttpTimeoutError({ timeoutMs })
+          }
+          throw new HttpRequestError({ cause })
+        })
 
-    const url = prepared.url.toString()
-    if (!response.res.ok) {
-      return yield* Effect.fail(
-        new HttpError(response.res.status, url, response.text),
-      )
-    }
-    if (!response.text) {
-      // SAFETY: A successful empty body (204, empty 200) resolves to undefined
-      // despite T. Callers that use the result must check for it.
-      return undefined as T
-    }
-    return yield* Effect.try({
-      // SAFETY: Each typed caller owns the response contract for its endpoint.
-      try: () => JSON.parse(response.text) as T,
-      catch: (cause) => new HttpResponseError({ url: redactUrl(url), cause }),
-    })
+      if (!fetched.res.ok) {
+        throw new HttpError(fetched.res.status, url, fetched.text)
+      }
+      if (!fetched.text) {
+        // SAFETY: A successful empty body (204, empty 200) resolves to undefined
+        // despite T. Callers that use the result must check for it.
+        return undefined as T
+      }
+      return Promise.resolve(fetched.text)
+        .then(
+          // SAFETY: Each typed caller owns the response contract for its endpoint.
+          (raw) => JSON.parse(raw) as T,
+        )
+        .then(undefined, (cause: unknown) => {
+          throw new HttpResponseError({ url: redactUrl(url), cause })
+        })
+    },
+    catch: (cause) =>
+      isJsonRequestError(cause) ? cause : new HttpRequestError({ cause }),
   })
 }
