@@ -67,12 +67,14 @@ tracks, so add new files before checking.
 
 ## Pi SDK and catalog updates
 
-The built-in model catalog ships in the pinned `@earendil-works/*` packages,
-and [`.github/dependabot.yml`](../.github/dependabot.yml) opens one grouped PR
-whenever upstream releases a new version. Before merging a bump, review the
-upstream SDK API, recovery, and compaction changes, run `pnpm verify`,
-`pnpm build`, and `pnpm audit`, and refresh the `pnpmDeps` hash in
-[`nix/package.nix`](../nix/package.nix).
+The built-in model catalog ships in the pinned `@earendil-works/*` packages.
+[`.github/workflows/update-pi.yml`](../.github/workflows/update-pi.yml) checks
+daily (or on manual dispatch) for new releases, updates all pinned
+`@earendil-works/*` packages in lockstep, refreshes `pnpm-lock.yaml` and the
+`pnpmDeps` hash in [`nix/package.nix`](../nix/package.nix), runs `pnpm verify`,
+`pnpm build`, and `nix flake check`, and opens a PR on branch `update-pi`.
+Before merging a bump, review the upstream SDK API, recovery, and compaction
+changes and check `pnpm audit`.
 
 ## Lockfile changes
 

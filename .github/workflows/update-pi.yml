@@ -1,0 +1,153 @@
+name: update-pi
+
+on:
+  schedule:
+    # Daily check for new @earendil-works/* releases.
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Target @earendil-works/* version (blank = latest)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: update-pi
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: Update Pi SDK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+
+      - name: Resolve Pi SDK version
+        id: resolve
+        env:
+          TARGET_VERSION: ${{ inputs.version }}
+        run: node .github/scripts/update-pi.mjs resolve
+
+      - name: Check existing update PR
+        id: existing
+        if: steps.resolve.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET: ${{ steps.resolve.outputs.target }}
+        run: |
+          pr_number="$(gh pr list --head update-pi --state open --json number --jq '.[0].number // ""')"
+          echo "pr_number=${pr_number}" >> "$GITHUB_OUTPUT"
+          if [ -n "$pr_number" ] && git fetch --quiet origin update-pi 2>/dev/null; then
+            if node .github/scripts/update-pi.mjs check-ref origin/update-pi "$TARGET" | grep -q '"matches":"true"'; then
+              echo "PR #${pr_number} already targets Pi SDK ${TARGET}."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: Set up pnpm
+        if: steps.resolve.outputs.changed == 'true' && steps.existing.outputs.skip != 'true'
+        uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
+        with:
+          version: 11.25.0
+
+      - name: Set up Bun
+        if: steps.resolve.outputs.changed == 'true' && steps.existing.outputs.skip != 'true'
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Bump Pi SDK and lockfile
+        if: steps.resolve.outputs.changed == 'true' && steps.existing.outputs.skip != 'true'
+        env:
+          TARGET: ${{ steps.resolve.outputs.target }}
+        run: |
+          node .github/scripts/update-pi.mjs bump "$TARGET"
+          pnpm install --no-frozen-lockfile
+          pnpm fmt
+
+      - name: Install Nix
+        if: steps.resolve.outputs.changed == 'true' && steps.existing.outputs.skip != 'true'
+        uses: cachix/install-nix-action@630ae543ea3a38a9a4166f03376c02c50f408342 # v31.11.0
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Refresh pnpmDeps hash
+        if: steps.resolve.outputs.changed == 'true' && steps.existing.outputs.skip != 'true'
+        run: |
+          node .github/scripts/update-pi.mjs set-nix-hash "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          log="$(mktemp)"
+          if nix build .#packages.x86_64-linux.blitzcrank.pnpmDeps --no-link >"$log" 2>&1; then
+            cat "$log"
+            echo "Unexpected success with placeholder hash" >&2
+            exit 1
+          fi
+          new_hash="$(grep -Eo 'got:[[:space:]]+sha256-[A-Za-z0-9+/=]+' "$log" | tail -n 1 | awk '{print $2}')"
+          if [ -z "$new_hash" ]; then
+            cat "$log"
+            echo "Failed to extract pnpmDeps hash from Nix output" >&2
+            exit 1
+          fi
+          node .github/scripts/update-pi.mjs set-nix-hash "$new_hash"
+          echo "Updated pnpmDeps hash to ${new_hash}"
+
+      - name: Verify
+        if: steps.resolve.outputs.changed == 'true' && steps.existing.outputs.skip != 'true'
+        run: pnpm verify
+
+      - name: Build
+        if: steps.resolve.outputs.changed == 'true' && steps.existing.outputs.skip != 'true'
+        run: pnpm build
+
+      - name: Check Nix flake
+        if: steps.resolve.outputs.changed == 'true' && steps.existing.outputs.skip != 'true'
+        run: nix flake check --print-build-logs
+
+      - name: Open or update pull request
+        if: steps.resolve.outputs.changed == 'true' && steps.existing.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CURRENT: ${{ steps.resolve.outputs.current }}
+          TARGET: ${{ steps.resolve.outputs.target }}
+          PACKAGES: ${{ steps.resolve.outputs.packages }}
+          PR_NUMBER: ${{ steps.existing.outputs.pr_number }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B update-pi
+          git add package.json packages/*/package.json pnpm-lock.yaml nix/package.nix
+          title="chore(host): bump Pi SDK to ${TARGET}"
+          git commit -m "$title"
+          git push --force origin update-pi
+
+          body="$(cat <<EOF
+          Bumps pinned \`@earendil-works/*\` packages from \`${CURRENT}\` to \`${TARGET}\`, refreshes \`pnpm-lock.yaml\`, and updates \`pnpmDeps.hash\` in \`nix/package.nix\`.
+
+          - Packages: ${PACKAGES}
+          - Release notes: https://github.com/earendil-works/pi/releases/tag/v${TARGET}
+          - Upstream diff: https://github.com/earendil-works/pi/compare/v${CURRENT}...v${TARGET}
+
+          ### Review checklist
+          - [ ] Check upstream SDK API, recovery, and compaction changes
+          - [x] \`pnpm verify\`, \`pnpm build\`, and \`nix flake check\` passed in the update workflow
+          EOF
+          )"
+
+          if [ -n "$PR_NUMBER" ]; then
+            gh pr edit "$PR_NUMBER" --title "$title" --body "$body"
+          else
+            gh pr create --base main --head update-pi --title "$title" --body "$body"
+          fi
