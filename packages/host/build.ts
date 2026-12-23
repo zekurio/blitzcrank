@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs"
 import { readFile, rm } from "node:fs/promises"
 import { createRequire } from "node:module"
 import path from "node:path"
@@ -173,7 +174,8 @@ function generateOAuthLoadShim(): string {
  * Minimal `@earendil-works/pi-ai/compat` shim for `provider-composer.js`.
  * Upstream `compat.js` eagerly instantiates `builtinModels()` (all 43 providers
  * + 1.08 MB JSON) at module evaluation time solely to serve legacy `stream()`,
- * whereas `provider-composer.js` only reads `getApiProvider(api)`.
+ * whereas `provider-composer.js` only reads `getApiProvider`,
+ * `getClassifierApiProvider`, and `getImagesApiProvider`.
  */
 function generateCompatShim(): string {
   const apiImports = [
@@ -229,6 +231,47 @@ function generateCompatShim(): string {
   const entries = apiImports.map(
     ([api, fn]) => `  [${JSON.stringify(api)}, ${fn}],`,
   )
+  const extra: string[] = []
+  const classifierRegistryPath = path.join(
+    piAiDistDir,
+    "classifier-api-registry.js",
+  )
+  const classifierBuiltinsPath = path.join(
+    piAiDistDir,
+    "providers/classifiers/register-builtins.js",
+  )
+  if (
+    existsSync(classifierRegistryPath) &&
+    existsSync(classifierBuiltinsPath)
+  ) {
+    extra.push(
+      "let classifierApisReady = false;",
+      "export function getClassifierApiProvider(api) {",
+      "  if (!classifierApisReady) {",
+      `    require(${JSON.stringify(classifierBuiltinsPath)});`,
+      "    classifierApisReady = true;",
+      "  }",
+      `  return require(${JSON.stringify(classifierRegistryPath)}).getClassifierApiProvider(api);`,
+      "}",
+    )
+  }
+  const imagesRegistryPath = path.join(piAiDistDir, "images-api-registry.js")
+  const imagesBuiltinsPath = path.join(
+    piAiDistDir,
+    "providers/images/register-builtins.js",
+  )
+  if (existsSync(imagesRegistryPath) && existsSync(imagesBuiltinsPath)) {
+    extra.push(
+      "let imageApisReady = false;",
+      "export function getImagesApiProvider(api) {",
+      "  if (!imageApisReady) {",
+      `    require(${JSON.stringify(imagesBuiltinsPath)});`,
+      "    imageApisReady = true;",
+      "  }",
+      `  return require(${JSON.stringify(imagesRegistryPath)}).getImagesApiProvider(api);`,
+      "}",
+    )
+  }
   return [
     ...imports,
     "const factories = new Map([",
@@ -245,6 +288,7 @@ function generateCompatShim(): string {
     "  cache.set(api, provider);",
     "  return provider;",
     "}",
+    ...extra,
   ].join("\n")
 }
 
