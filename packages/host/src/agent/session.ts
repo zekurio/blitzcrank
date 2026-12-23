@@ -245,12 +245,9 @@ function skillsPromptFor(opts: AgentTurnOptions): string {
     if (skill.name === "sonarr") return hasPrefix("sonarr_")
     if (skill.name === "radarr") return hasPrefix("radarr_")
     if (skill.name === "sabnzbd") return hasPrefix("sabnzbd_")
+    if (skill.name === "prowlarr") return hasPrefix("prowlarr_")
     if (skill.name === "media-probe")
       return names.has("media_probe") || names.has("media_frames")
-    if (skill.name === "anvil")
-      return (
-        hasPrefix("sonarr_") || hasPrefix("radarr_") || hasPrefix("sabnzbd_")
-      )
     return true
   })
   return formatSkillsPrompt(relevant)

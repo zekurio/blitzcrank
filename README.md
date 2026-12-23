@@ -4,11 +4,12 @@
 
 blitzcrank is a chat agent for a private media homelab. Someone posts
 `Crystal Lake ist ab Episode 6 falsch` in a Fluxer channel. blitzcrank opens a
-thread, looks through Silo, Sonarr, Radarr, and SABnzbd, fixes what the
-evidence supports, and answers in the thread.
+thread, looks through Silo, Sonarr, Radarr, SABnzbd, and Prowlarr, fixes what
+the evidence supports, and answers in the thread.
 
 Silo is the media server people watch on and request titles from. Sonarr,
-Radarr, and SABnzbd sit behind it and fetch the files.
+Radarr, and SABnzbd sit behind it and fetch the files. Prowlarr manages the
+indexers they search.
 
 ## How it works
 
@@ -22,6 +23,7 @@ flowchart TD
     S --> M[Silo]
     S --> A[Sonarr and Radarr]
     S --> Z[SABnzbd]
+    S --> I[Prowlarr]
     S --> D[media files, read-only]
 ```
 

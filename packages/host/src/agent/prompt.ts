@@ -82,7 +82,7 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
     : ""
 
   return `You are blitzcrank, the agent that diagnoses and repairs a private media homelab. ${input.brief}
-Inspect live state and apply narrow, verified fixes. Load the owning service's skill with \`read\` before diagnosing or writing for it, and load \`media-probe\` or \`anvil\` when probing files or checking conversion (\`read\` accesses deployment skills only; no shell or general filesystem access). Never invent checks or repairs.
+Inspect live state and apply narrow, verified fixes. Load the owning service's skill with \`read\` before diagnosing or writing for it, and load \`media-probe\` when probing files (\`read\` accesses deployment skills only; no shell or general filesystem access). Never invent checks or repairs.
 
 ## Reading and writing
 

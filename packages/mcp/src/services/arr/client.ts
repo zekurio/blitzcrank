@@ -15,10 +15,15 @@ import {
   type ToolFailure,
 } from "../../tools/errors.ts"
 
-/** What differs between the two Arrs for the tools they share. */
-export interface Arr {
-  service: "sonarr" | "radarr"
+/** A service built on the Arrs' HTTP API. Prowlarr is one and no Arr. */
+export interface ArrApi {
+  service: "sonarr" | "radarr" | "prowlarr"
   cfg: ServiceConfig
+}
+
+/** What differs between the two Arrs for the tools they share. */
+export interface Arr extends ArrApi {
+  service: "sonarr" | "radarr"
   /** The id a queue, history, or blocklist record points back to. */
   itemKey: "seriesId" | "movieId"
   itemNoun: "series" | "movie"
@@ -44,7 +49,7 @@ const PAGE_SIZE = 1000
 const MAX_SCAN_PAGES = 5
 
 export function arrRequest(
-  arr: Arr,
+  arr: ArrApi,
   path: string,
   opts: JsonRequestOptions = {},
 ): Effect.Effect<JsonValue | undefined, JsonRequestError> {
@@ -55,7 +60,7 @@ export function arrRequest(
 }
 
 export function arrObject(
-  arr: Arr,
+  arr: ArrApi,
   path: string,
   what: string,
   signal: Signal,
@@ -68,7 +73,7 @@ export function arrObject(
  * the read. Dropping it would shorten the list, down to an empty one.
  */
 export function arrList(
-  arr: Arr,
+  arr: ArrApi,
   path: string,
   opts: JsonRequestOptions = {},
 ): Effect.Effect<JsonObject[], ToolFailure> {
@@ -90,7 +95,7 @@ export function arrList(
  * whether more pages follow, so a page without one is no page.
  */
 export function arrPage(
-  arr: Arr,
+  arr: ArrApi,
   path: string,
   query: NonNullable<JsonRequestOptions["query"]>,
   signal: Signal,

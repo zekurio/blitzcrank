@@ -162,6 +162,7 @@ const SERVICES = new Map([
   ["sonarr", "Sonarr"],
   ["radarr", "Radarr"],
   ["sabnzbd", "SABnzbd"],
+  ["prowlarr", "Prowlarr"],
 ])
 
 // Tools that reach no service, by name. A renamed tool loses its line until

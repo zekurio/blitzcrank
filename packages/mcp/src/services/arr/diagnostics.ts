@@ -8,7 +8,7 @@ import {
   MAX_LIST_ITEMS,
   MAX_RESULT_CHARS,
 } from "../../tools/results.ts"
-import { arrList, type Arr } from "./client.ts"
+import { arrList, type Arr, type ArrApi } from "./client.ts"
 import { scalar, scalars } from "./compact.ts"
 
 export const MAX_MESSAGE_CHARS = 500
@@ -82,7 +82,7 @@ function compactDownloadClient(arr: Arr, client: JsonObject): JsonObject {
  * instead of listing as a row of nulls.
  */
 export function diagnosticRecord(
-  arr: Arr,
+  arr: ArrApi,
   what: string,
   record: JsonObject,
   required: readonly string[],
@@ -102,10 +102,11 @@ export function diagnosticRecord(
  * `IndexerStatusCheck`.
  */
 export function readHealth(
-  arr: Arr,
+  arr: ArrApi,
   opts: JsonRequestOptions,
+  path = "/api/v3/health",
 ): Effect.Effect<JsonObject[], ToolFailure> {
-  return arrList(arr, "/api/v3/health", opts).pipe(
+  return arrList(arr, path, opts).pipe(
     Effect.flatMap((checks) =>
       toolCheck(() =>
         checks.map((check) => ({

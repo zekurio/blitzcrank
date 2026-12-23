@@ -23,6 +23,7 @@ export interface Config {
   sonarr: ServiceConfig | undefined
   radarr: ServiceConfig | undefined
   sabnzbd: ServiceConfig | undefined
+  prowlarr: ServiceConfig | undefined
   /** Absolute roots the media tools may read. Empty disables them. */
   mediaRoots: string[]
 }
@@ -38,6 +39,7 @@ export function loadConfig(env: Env = process.env): Config {
     sonarr: service(env, "SONARR"),
     radarr: service(env, "RADARR"),
     sabnzbd: service(env, "SABNZBD"),
+    prowlarr: service(env, "PROWLARR"),
     mediaRoots: mediaRoots(env),
   }
   const services = [
@@ -45,6 +47,7 @@ export function loadConfig(env: Env = process.env): Config {
     config.sonarr,
     config.radarr,
     config.sabnzbd,
+    config.prowlarr,
   ].filter((entry) => entry !== undefined)
   if (services.length === 0 && config.mediaRoots.length === 0) {
     throw new Error(

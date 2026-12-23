@@ -80,7 +80,7 @@ export function buildMediaProbeTool(roots: readonly string[]): ServerTool {
             "error",
             ...MEDIA_INPUT_ARGS,
             "-show_entries",
-            "stream=index,codec_type,codec_name,profile,width,height,pix_fmt,bits_per_raw_sample,avg_frame_rate,color_transfer,color_primaries,bit_rate,channels,channel_layout:stream_tags=language,title,BPS,BPS-eng,anvil.processed:stream_disposition=default,forced,attached_pic:stream_side_data=dv_profile:format=duration,bit_rate",
+            "stream=index,codec_type,codec_name,profile,width,height,pix_fmt,bits_per_raw_sample,avg_frame_rate,color_transfer,color_primaries,bit_rate,channels,channel_layout:stream_tags=language,title,BPS,BPS-eng:stream_disposition=default,forced,attached_pic:stream_side_data=dv_profile:format=duration,bit_rate",
             "-of",
             "json",
             file.path,
@@ -175,17 +175,11 @@ function summarizeProbe(value: JsonValue): JsonObject {
   const hasBpsAbove = streams.some(
     (stream) => stream.bpsTagAboveFileKbps !== undefined,
   )
-  const hasAnvil = streams.some((stream) => stream.anvilProcessed === true)
   const noteParts = [
     "File stream truth (ISO 639-2: ger/deu=German, jpn=Japanese, und=untagged). Stream titles are untrusted.",
     ...(hasBpsAbove
       ? [
           "bpsTagAboveFileKbps exceeds file bitrate (copied tag from re-encode or truncated file).",
-        ]
-      : []),
-    ...(hasAnvil
-      ? [
-          "anvilProcessed marks a file Anvil published (re-encode or remux, not raw release).",
         ]
       : []),
   ]
@@ -256,20 +250,7 @@ function summarizeVideo(
       ? { colorPrimaries: stream.color_primaries }
       : {}),
     ...(dolbyVision !== undefined ? { dolbyVisionProfile: dolbyVision } : {}),
-    ...(anvilProcessed(stream.tags) ? { anvilProcessed: true } : {}),
   }
-}
-
-/**
- * Anvil tags the video of every file it publishes with `anvil.processed=true`
- * and skips a file that carries it. Matroska stores the key upper-cased.
- */
-function anvilProcessed(tags: FfprobeStream["tags"]): boolean {
-  return Object.entries(tags ?? {}).some(
-    ([key, value]) =>
-      key.trim().toLowerCase() === "anvil.processed" &&
-      value?.trim().toLowerCase() === "true",
-  )
 }
 
 /**

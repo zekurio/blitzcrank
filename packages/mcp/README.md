@@ -2,7 +2,7 @@
 
 The blitzcrank MCP server. It holds the service credentials and media mounts,
 and gives the agent typed reads and verified writes for Silo, Sonarr,
-Radarr, and SABnzbd over MCP Streamable HTTP. The host in `packages/host`
+Radarr, and SABnzbd, and reads for Prowlarr, over MCP Streamable HTTP. The host in `packages/host`
 connects at the start of every run and registers every tool the server lists.
 
 The server needs no agent host on the same machine. To deploy it on NixOS,
@@ -113,17 +113,18 @@ settings or tracker connections.
 
 ## Environment
 
-| Variable                         | Required | Meaning                                                                    |
-| -------------------------------- | -------- | -------------------------------------------------------------------------- |
-| `BLITZCRANK_MCP_TOKEN`           | yes      | Bearer token the host presents                                             |
-| `BLITZCRANK_MCP_HOST`            | no       | Bind address, default `127.0.0.1`                                          |
-| `BLITZCRANK_MCP_PORT`            | no       | Listen port, default `8485`                                                |
-| `SILO_URL`, `SILO_API_KEY`       | no       | Turns on `silo_*`. See [Silo's key](#silos-key).                           |
-| `SILO_PUBLIC_URL`                | no       | Public Silo base URL; adds `request_url` links to `silo_catalog_*` results |
-| `SONARR_URL`, `SONARR_API_KEY`   | no       | Turns on `sonarr_*`                                                        |
-| `RADARR_URL`, `RADARR_API_KEY`   | no       | Turns on `radarr_*`                                                        |
-| `SABNZBD_URL`, `SABNZBD_API_KEY` | no       | Turns on `sabnzbd_*`                                                       |
-| `BLITZCRANK_MEDIA_ROOTS`         | no       | Colon-separated absolute paths. Turns on `media_probe` and `media_frames`. |
+| Variable                           | Required | Meaning                                                                     |
+| ---------------------------------- | -------- | --------------------------------------------------------------------------- |
+| `BLITZCRANK_MCP_TOKEN`             | yes      | Bearer token the host presents                                              |
+| `BLITZCRANK_MCP_HOST`              | no       | Bind address, default `127.0.0.1`                                           |
+| `BLITZCRANK_MCP_PORT`              | no       | Listen port, default `8485`                                                 |
+| `SILO_URL`, `SILO_API_KEY`         | no       | Turns on `silo_*`. See [Silo's key](#silos-key).                            |
+| `SILO_PUBLIC_URL`                  | no       | Public Silo base URL; adds `request_url` links to `silo_catalog_*` results  |
+| `SONARR_URL`, `SONARR_API_KEY`     | no       | Turns on `sonarr_*`                                                         |
+| `RADARR_URL`, `RADARR_API_KEY`     | no       | Turns on `radarr_*`                                                         |
+| `SABNZBD_URL`, `SABNZBD_API_KEY`   | no       | Turns on `sabnzbd_*`                                                        |
+| `PROWLARR_URL`, `PROWLARR_API_KEY` | no       | Turns on `prowlarr_*`, all reads. Include the URL base, such as `/prowlarr` |
+| `BLITZCRANK_MEDIA_ROOTS`           | no       | Colon-separated absolute paths. Turns on `media_probe` and `media_frames`.  |
 
 A service with only one of its two settings isn't registered. The server
 refuses to start with an empty token, with no service and no media roots, with
@@ -133,6 +134,17 @@ relative or `/`.
 
 Media tools resolve every path with `realpath` before checking it's inside a
 root. They never read from the network.
+
+### Prowlarr's data
+
+Prowlarr keeps each indexer's API key in the indexer's settings, and in the
+URLs it writes to its history and log. `prowlarr_indexers` never passes
+settings on (and includes redacted health checks), `prowlarr_history` copies
+fields by name and leaves the URL out, and `prowlarr_logs` cuts every URL to
+its host and masks keys, auth headers, cookies, UUIDs, emails, and IPs.
+`prowlarr_logs` returns only entries that name an indexer, collapsed by
+message, so sign-ins and other entries stay in Prowlarr. No tool changes or
+tests an indexer.
 
 ### Silo's key
 
@@ -207,7 +219,9 @@ src/
       reads.ts    the defineReads table
       writes.ts   the defineWrites table
       ...         compaction and helpers, one concern per module
-    arr/          what Sonarr and Radarr share: client, tables, helpers
+    arr/          what Sonarr and Radarr share: client, tables, helpers.
+                  Prowlarr uses its requests and health check
+    prowlarr/     reads only: indexers.ts and logs.ts keep credentials out
     silo/         also diagnostics.ts (playback, logs, stale ids, mount check,
                   subtitles), issues.ts (the issue queue), links.ts (pasted web
                   links and public request URLs), and requests.ts (the admin

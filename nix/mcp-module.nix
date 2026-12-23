@@ -76,7 +76,7 @@ in
       description = ''
         Environment file with the MCP server's secrets: BLITZCRANK_MCP_TOKEN
         (required; clients must use the same token), the
-        SONARR_/RADARR_/SABNZBD_ URLs and API keys, and SILO_URL with
+        SONARR_/RADARR_/SABNZBD_/PROWLARR_ URLs and API keys, and SILO_URL with
         SILO_API_KEY (an unscoped key of a Silo admin account). A service
         without both its URL and API key is not served. At least one service
         or media root must be configured.

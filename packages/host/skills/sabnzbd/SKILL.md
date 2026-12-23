@@ -5,7 +5,7 @@ description: Diagnose SABnzbd downloads, post-processing, and Arr handoff. Load 
 
 # SABnzbd
 
-Arr owns release suitability, blocklisting, replacement, import, and rename. Prefer Arr remediation for tracked releases. SAB completion proves neither Arr import nor Silo playback. Anvil converts completed Arr downloads before import and usually deletes SAB's copy on publish: load `anvil` when an Arr waits on a completed job or `storage` is gone.
+Arr owns release suitability, blocklisting, replacement, import, and rename. Prefer Arr remediation for tracked releases. SAB completion proves neither Arr import nor Silo playback.
 
 ## Diagnosis
 
@@ -18,8 +18,8 @@ Arr owns release suitability, blocklisting, replacement, import, and rename. Pre
 Use SAB writes only for accidental pauses, failures whose cause is fixed, or confirmed orphans. Never delete a job Arr awaits without handling Arr first.
 
 - `sabnzbd_retry_job`: only after fixing the cause (space, permissions) on a viable payload. Retrying cannot fix missing articles, PAR/CRC, password, or broken archive errors; keep failed history so Arr can observe and blocklist it.
-- `sabnzbd_delete_job`: confirmed orphans only (`from: "queue"|"history"`). Verify IDs, category, title, and submitter. Set `deleteFiles: true` only for justified data destruction, and never on a completed job Anvil may still be converting.
+- `sabnzbd_delete_job`: confirmed orphans only (`from: "queue"|"history"`). Verify IDs, category, title, and submitter. Set `deleteFiles: true` only for justified data destruction, and never on a completed job an Arr has yet to import.
 - `sabnzbd_pause_job` / `sabnzbd_resume_job`: require concrete downloader reason and consistent Arr state; respect global pauses and schedules.
 - `sabnzbd_change_category` / `sabnzbd_set_priority`: for wrong category or jobs stuck behind unrelated work. Arrs track only their own category, so read `sabnzbd_categories` and other Arr jobs first before moving one.
 
-While repair, unpack, post-processing, or Anvil conversion is active, wait: do not manual-import, remove, blocklist, retry, search, or refresh.
+While repair, unpack, or post-processing is active, wait: do not manual-import, remove, blocklist, retry, search, or refresh.

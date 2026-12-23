@@ -6,6 +6,7 @@ import { loadConfig, type Config } from "./config.ts"
 import { buildMediaFramesTool } from "./media/frames.ts"
 import { buildMediaProbeTool } from "./media/probe.ts"
 import { startHttpServer } from "./server.ts"
+import { buildProwlarrTools } from "./services/prowlarr/index.ts"
 import { buildRadarrTools } from "./services/radarr/index.ts"
 import { buildSabnzbdTools } from "./services/sabnzbd/index.ts"
 import { buildSiloTools } from "./services/silo/index.ts"
@@ -29,6 +30,7 @@ function serviceTools(config: Config): ServerTool[] {
     ...(config.sonarr ? buildSonarrTools(config.sonarr) : []),
     ...(config.radarr ? buildRadarrTools(config.radarr) : []),
     ...(config.sabnzbd ? buildSabnzbdTools(config.sabnzbd) : []),
+    ...(config.prowlarr ? buildProwlarrTools(config.prowlarr) : []),
     ...(config.mediaRoots.length > 0
       ? [
           buildMediaProbeTool(config.mediaRoots),
