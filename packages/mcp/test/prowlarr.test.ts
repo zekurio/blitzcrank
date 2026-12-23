@@ -215,7 +215,9 @@ test("prowlarr_history pages with next, defaults to 25, and drops noisy fields",
   assert.deepEqual(page2.value.next, { page: 3, pageSize: 2 })
 
   const defaultCall = await prowlarr.call("prowlarr_history")
-  const defaultQuery = prowlarr.requests.at(-1)!.searchParams
+  const defaultQuery = prowlarr.requests.findLast((url) =>
+    url.pathname.endsWith("/history"),
+  )!.searchParams
   assert.equal(defaultQuery.get("pageSize"), "25")
   assert.equal(defaultCall.value.pageSize, 25)
   assert.equal(defaultCall.value.next, undefined)
