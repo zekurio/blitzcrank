@@ -3,6 +3,8 @@ import { readFile, rm } from "node:fs/promises"
 import { createRequire } from "node:module"
 import path from "node:path"
 
+import { readMigrationFiles } from "drizzle-orm/migrator"
+
 const root = import.meta.dir
 const outdir = path.join(root, "dist")
 const srcDir = path.join(root, "src")
@@ -444,6 +446,11 @@ const hostCompilePlugin: Bun.BunPlugin = {
 // `/$bunfs`. Eliminates filesystem walks and `/nix/store` getdents64 on NixOS.
 const result = await Bun.build({
   entrypoints: [path.join(srcDir, "cli.ts")],
+  define: {
+    JOURNAL_MIGRATIONS: JSON.stringify(
+      readMigrationFiles({ migrationsFolder: path.join(root, "drizzle") }),
+    ),
+  },
   compile: {
     outfile: path.join(outdir, "blitzcrank"),
     autoloadDotenv: false,

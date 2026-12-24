@@ -37,7 +37,7 @@ only the message it comes with.
 
 - `step` names each tool call as it starts and says whether the tool may
   write. It never shows arguments. The full trace is in
-  `0.0.1/sessions/cli/<thread>.sqlite` under the data directory.
+  `sessions/cli/<thread>.sqlite` under the data directory.
 - `review` appears for each [write review](write-review.md) decision.
 - `watching` appears after `reply` when active host watches remain on the
   thread. `blitzcrank run` exits immediately without polling them.

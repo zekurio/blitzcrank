@@ -61,6 +61,15 @@ Run `pnpm verify` before finishing a change, and `nix flake check` after
 touching anything under `nix/` or the lockfile. Flakes only see files git
 tracks, so add new files before checking.
 
+## Job journal migrations
+
+Edit `packages/host/src/schema.ts`, then run
+`nix develop -c pnpm --filter blitzcrank exec drizzle-kit generate --name <name>`.
+Review and commit the SQL and metadata under `packages/host/drizzle/`.
+The host embeds the migrations at build time and applies them under the
+journal ownership lock before admission. Pi Durable manages its own transcript
+schema.
+
 ## Pi SDK and catalog updates
 
 The built-in model catalog ships in the pinned `@earendil-works/*` packages.

@@ -51,10 +51,9 @@ journals.
 
 ## Journals
 
-The host keeps SQLite journals in `BLITZCRANK_DATA_DIR/0.0.1/`, which is
-`/var/lib/blitzcrank/0.0.1/` on NixOS. This iteration starts with empty
-journals. It leaves earlier files in place and does not resume their jobs,
-watches, or conversations. Review unfinished writes before retrying them.
+The host keeps SQLite journals under `BLITZCRANK_DATA_DIR`, which defaults
+to `data` locally and is `/var/lib/blitzcrank` on NixOS. The host applies
+pending Drizzle migrations when it opens the job journal.
 
 | File                                 | Holds                                                                        |
 | ------------------------------------ | ---------------------------------------------------------------------------- |

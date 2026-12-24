@@ -4,6 +4,8 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 
+import { SQL } from "bun"
+import { readMigrationFiles } from "drizzle-orm/migrator"
 import { Effect } from "effect"
 
 import { openBunSqliteDatabase } from "../src/agent/bun-sqlite.ts"
@@ -134,7 +136,7 @@ test("JobStore enforces exclusive ownership, versioned schema reopen, and replay
     await Effect.runPromise(store.close())
   }
 
-  // Reopen exercises the versioned fast-path.
+  // Reopening must preserve the data and skip applied migrations.
   const reopened = await JobStore.open(dbPath)
   try {
     assert.equal((await Effect.runPromise(reopened.pending())).length, 1)
@@ -155,5 +157,19 @@ test("JobStore enforces exclusive ownership, versioned schema reopen, and replay
     )
   } finally {
     await Effect.runPromise(reopened.close())
+  }
+
+  const db = new SQL({ adapter: "sqlite", filename: dbPath, readonly: true })
+  try {
+    const [row] = await db<
+      { total: number }[]
+    >`SELECT COUNT(*) AS total FROM __drizzle_migrations`
+    const migrations = readMigrationFiles({
+      migrationsFolder: path.join(import.meta.dir, "..", "drizzle"),
+    })
+    assert.ok(migrations.length > 0)
+    assert.equal(row?.total, migrations.length)
+  } finally {
+    await db.close()
   }
 })

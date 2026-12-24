@@ -1,5 +1,3 @@
-import path from "node:path"
-
 import { loadKeyFiles } from "./api-keys.ts"
 
 export interface McpConfig {
@@ -122,7 +120,7 @@ export function loadConfig(): Config {
   return {
     port: number("BLITZCRANK_PORT", process.env.BLITZCRANK_PORT, 8484),
     maxParallelRuns: maxParallelRuns(),
-    dataDir: path.join(process.env.BLITZCRANK_DATA_DIR ?? "data", "0.0.1"),
+    dataDir: process.env.BLITZCRANK_DATA_DIR ?? "data",
     model: requiredModel("BLITZCRANK_MODEL"),
     helperModel: requiredModel("BLITZCRANK_HELPER_MODEL"),
     gateModel: requiredModel("BLITZCRANK_GATE_MODEL"),

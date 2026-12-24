@@ -2,11 +2,16 @@ import { randomUUID } from "node:crypto"
 
 import { SQL } from "bun"
 import { and, count, eq, inArray, lte, min, sql } from "drizzle-orm"
-import { drizzle } from "drizzle-orm/sqlite-proxy"
+import { readMigrationFiles, type MigrationMeta } from "drizzle-orm/migrator"
+import { SQLiteAsyncDialect } from "drizzle-orm/sqlite-core"
+import {
+  SQLiteRemoteSession,
+  SqliteRemoteDatabase,
+} from "drizzle-orm/sqlite-proxy"
 import { Cause, Effect, Semaphore } from "effect"
 
 import { errorKind, logEvent } from "./log.ts"
-import { jobs, actions, watches, initialSchema } from "./schema.ts"
+import { jobs, actions, watches } from "./schema.ts"
 import type { JsonValue } from "./services/http.ts"
 import {
   MAX_WATCHES_PER_THREAD,
@@ -82,24 +87,38 @@ function decodeWatch({
   }
 }
 
+// The standalone build embeds the same migration files used in development.
+declare const JOURNAL_MIGRATIONS: MigrationMeta[] | undefined
+
 // Drizzle's bun-sql driver speaks PostgreSQL. SQLite proxy accepts positional
 // rows from Bun SQL's SQLite adapter, with a single row for get().
-function journal(client: SQL) {
-  return drizzle(async (query, params, method) => {
-    const rows = await client.unsafe<unknown[][]>(query, params).values()
-    return { rows: method === "get" ? rows[0]! : rows }
-  })
+async function journal(client: SQL) {
+  const dialect = new SQLiteAsyncDialect()
+  const session = new SQLiteRemoteSession(
+    async (query, params, method) => {
+      const rows = await client.unsafe<unknown[][]>(query, params).values()
+      return { rows: method === "get" ? rows[0]! : rows }
+    },
+    dialect,
+    undefined,
+  )
+  const migrations =
+    typeof JOURNAL_MIGRATIONS === "undefined"
+      ? readMigrationFiles({
+          migrationsFolder: `${import.meta.dir}/../drizzle`,
+        })
+      : JOURNAL_MIGRATIONS
+  await dialect.migrate(migrations, session)
+  return new SqliteRemoteDatabase("async", dialect, session, undefined)
 }
 
 export class JobStore {
-  private readonly db
   private readonly lock = Semaphore.makeUnsafe(1)
   private constructor(
     private readonly client: SQL,
     private readonly owner: SQL,
-  ) {
-    this.db = journal(client)
-  }
+    private readonly db: Awaited<ReturnType<typeof journal>>,
+  ) {}
 
   static async open(path: string) {
     const owner = new SQL({
@@ -116,13 +135,7 @@ export class JobStore {
       await client.unsafe(
         "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON",
       )
-      const [row] = await client.unsafe<{ user_version: number }[]>(
-        "PRAGMA user_version",
-      )
-      if (row?.user_version !== 0 && row?.user_version !== 1)
-        throw new Error("Unsupported journal schema")
-      if (row.user_version === 0) await client.unsafe(initialSchema)
-      return new JobStore(client, owner)
+      return new JobStore(client, owner, await journal(client))
     } catch (error) {
       await Promise.allSettled([client.close(), owner.close()])
       throw error
