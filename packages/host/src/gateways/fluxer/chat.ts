@@ -50,9 +50,17 @@ export interface ChatMember {
   roles: readonly string[]
 }
 
-/** Whether the message mentions the bot by user, in either mention form. */
-export function mentionsBot(content: string, botId: string): boolean {
-  return content.includes(`<@${botId}>`) || content.includes(`<@!${botId}>`)
+/** Whether the message mentions the bot by user or dedicated role. */
+export function mentionsBot(
+  content: string,
+  botId: string,
+  botRoleId: string | undefined,
+): boolean {
+  return (
+    content.includes(`<@${botId}>`) ||
+    content.includes(`<@!${botId}>`) ||
+    (botRoleId !== undefined && content.includes(`<@&${botRoleId}>`))
+  )
 }
 
 /** The message as the model reads it: the bot's mention gone, others named. */
@@ -60,12 +68,14 @@ export function messageText(
   content: string,
   mentions: readonly ChatUser[],
   botId: string | undefined,
+  botRoleId?: string,
 ): string {
   const names = new Map(
     mentions.map((user) => [user.id, user.global_name ?? user.username]),
   )
   return content
-    .replace(/<@!?(\d+)>/g, (token, id: string) => {
+    .replace(/<@([!&]?)(\d+)>/g, (token, prefix: string, id: string) => {
+      if (prefix === "&") return id === botRoleId ? "" : token
       if (id === botId) return ""
       const name = names.get(id)
       return name === undefined ? token : `@${name}`

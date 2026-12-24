@@ -180,7 +180,7 @@ export function admitEffect(
     // A reply to the bot, such as to its denial, carries no mention in its
     // text and still addresses the bot.
     const mentioned =
-      mentionsBot(message.content, deps.botId) ||
+      mentionsBot(message.content, deps.botId, deps.config.botRoleId) ||
       message.referenced?.author.id === deps.botId
     // The roles the event carries decide, admin status included. Fluxer
     // attaches the author's member to a guild message; a message without
@@ -199,7 +199,12 @@ export function admitEffect(
       return
     }
     const admin = admission === "admin"
-    const text = messageText(message.content, message.mentions, deps.botId)
+    const text = messageText(
+      message.content,
+      message.mentions,
+      deps.botId,
+      deps.config.botRoleId,
+    )
     // A bare mention or an image alone leaves nothing to triage or answer.
     if (!text) {
       logEvent("fluxer.message_skipped", {

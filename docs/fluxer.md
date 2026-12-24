@@ -49,6 +49,7 @@ rest go in `services.blitzcrank.settings` on NixOS, or in the host's `.env`.
 | Variable                  | Required | Meaning                                                             |
 | ------------------------- | -------- | ------------------------------------------------------------------- |
 | `FLUXER_BOT_TOKEN`        | yes      | The bot token from the application                                  |
+| `FLUXER_BOT_ROLE_ID`      | no       | Dedicated bot role ID whose mentions address the bot                |
 | `FLUXER_INSTANCE_URL`     | yes      | Instance origin with no path, such as `https://fluxer.app`          |
 | `FLUXER_CHANNELS`         | yes      | Channel IDs the bot watches                                         |
 | `FLUXER_ALLOWED_USERS`    | one of   | User IDs that get answers                                           |
@@ -103,7 +104,9 @@ Triage reads every message from an allowed sender in a watched channel.
 
 - If the message mentions the bot, the most likely label decides. A message
   triage can't judge opens a thread anyway. A reply to one of the bot's
-  messages counts as a mention.
+  messages counts as a mention. Set `FLUXER_BOT_ROLE_ID` to the ID of the
+  application role to count its mentions too. This grants no access. Other
+  roles the bot holds do not count.
 - Without a mention, triage must be at least `FLUXER_TRIAGE_THRESHOLD` sure
   that it's a homelab request.
 - An off-topic message that mentions the bot gets a fixed denial line. One

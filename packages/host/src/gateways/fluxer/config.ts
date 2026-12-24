@@ -7,6 +7,8 @@ export interface FluxerConfig {
   instance: string
   /** The bot token, the host's only credential for Fluxer. */
   token: string
+  /** The dedicated role that addresses the bot in a guild. */
+  botRoleId: string | undefined
   /** Channels the bot watches. It answers nowhere else, DMs included. */
   channels: ReadonlySet<string>
   /** Members who may use the bot, by user id. */
@@ -31,6 +33,10 @@ export function loadFluxerConfig(): FluxerConfig {
   // value never goes into a message: it is the credential.
   const token = process.env.FLUXER_BOT_TOKEN?.trim().replace(/^Bot\s+/i, "")
   if (!token) throw new Error("FLUXER_BOT_TOKEN is required")
+  const botRoleId = process.env.FLUXER_BOT_ROLE_ID?.trim() || undefined
+  if (botRoleId !== undefined && !SNOWFLAKE.test(botRoleId)) {
+    throw new Error("FLUXER_BOT_ROLE_ID must be a single Fluxer role id")
+  }
   const channels = ids("FLUXER_CHANNELS")
   if (channels.size === 0) {
     throw new Error("FLUXER_CHANNELS must list at least one channel id")
@@ -55,6 +61,7 @@ export function loadFluxerConfig(): FluxerConfig {
   return {
     instance,
     token,
+    botRoleId,
     channels,
     users,
     roles,
