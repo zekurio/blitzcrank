@@ -1,4 +1,3 @@
-import { Database } from "bun:sqlite"
 import { readdir, realpath, stat } from "node:fs/promises"
 import path from "node:path"
 
@@ -12,6 +11,7 @@ import {
 import { Effect } from "effect"
 import { Type } from "typebox"
 
+import { openBunSqliteDatabase } from "../agent/bun-sqlite.ts"
 import { textResult, toolCheck } from "./common.ts"
 
 type HistoryMatch = {
@@ -87,20 +87,22 @@ function exactPath(file: string) {
  * so only candidates are parsed here; otherwise every entry is a candidate.
  * Scoring still reads the text itself, so the filter never adds a match.
  */
-function transcriptText(file: string, terms: readonly string[]): string {
+async function transcriptText(file: string, terms: readonly string[]) {
   const filtered = terms.every(
     (term) => PLAIN_TERM.test(term) && !ESCAPED.test(term),
   )
   // A deferred read transaction gives one committed WAL snapshot without
   // opening Harness, recovering tasks, changing schema, or checkpointing.
-  const db = new Database(file, { readonly: true })
+  const db = await openBunSqliteDatabase(file, {
+    mode: "read-only",
+    busyTimeoutMs: 100,
+  })
   try {
-    db.run("PRAGMA busy_timeout = 100; BEGIN")
-    const schema = db
-      .query<{ version: number }, []>(
-        "SELECT version FROM durable_schema WHERE singleton = 1",
-      )
-      .get()
+    await db.exec("BEGIN")
+    const schema = await db.get<{ version: number }>(
+      "SELECT version FROM durable_schema WHERE singleton = 1",
+    )
+
     // Versions 2 and 3 changed only tasks, submissions, and documents
     // (tasks status check and plain-text indexed strings). The entries table
     // is unchanged; older threads migrate the next time a run opens them.
@@ -109,23 +111,20 @@ function transcriptText(file: string, terms: readonly string[]): string {
     const candidates = filtered
       ? `AND (${terms.map(() => "instr(lower(record), ?) > 0").join(" OR ")})`
       : ""
-    const rows = db
-      .query<{ record: unknown }, (string | number)[]>(
-        `SELECT record FROM entries
+    const rows = await db.all<{ record: unknown }>(
+      `SELECT record FROM entries
          WHERE conversation_id = ?
            AND length(CAST(record AS BLOB)) <= ?
            AND json_extract(record, '$.kind') IN (?, ?)
            ${candidates}
          ORDER BY id DESC LIMIT ?`,
-      )
-      .all(
-        ROOT_CONVERSATION_ID,
-        MAX_RECORD_BYTES,
-        UserEntry.kind,
-        AssistantEntry.kind,
-        ...(filtered ? terms : []),
-        MAX_ENTRIES,
-      )
+      ROOT_CONVERSATION_ID,
+      MAX_RECORD_BYTES,
+      UserEntry.kind,
+      AssistantEntry.kind,
+      ...(filtered ? terms : []),
+      MAX_ENTRIES,
+    )
     const text: string[] = []
     for (const row of rows) {
       if (typeof row.record !== "string") continue
@@ -155,7 +154,7 @@ function transcriptText(file: string, terms: readonly string[]): string {
     return text.join("\n")
   } finally {
     // Closing rolls back the read transaction. No adapter checkpoint runs.
-    db.close()
+    await db.close()
   }
 }
 
@@ -217,7 +216,7 @@ export function buildHistoryTool(
             yield* Effect.yieldNow
             const full = yield* exactPath(entry.file)
             if (full === undefined || full === currentReal) continue
-            const text = yield* Effect.try(() =>
+            const text = yield* Effect.tryPromise(() =>
               transcriptText(full, terms),
             ).pipe(Effect.catch(() => Effect.succeed(undefined)))
             if (text === undefined) {

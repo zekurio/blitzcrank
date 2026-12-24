@@ -1,6 +1,6 @@
 {
   "name": "@blitzcrank/mcp",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "private": true,
   "description": "Blitzcrank MCP server: typed reads and verified writes for Silo, Sonarr, Radarr, SABnzbd, and Prowlarr",
   "license": "MIT",

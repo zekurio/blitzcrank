@@ -1,4 +1,4 @@
-# Models and sign-in
+# Models and API keys
 
 The host needs three chat models and has no default for any of them. If a
 model is unknown or its provider has no credentials, the host refuses to
@@ -21,35 +21,29 @@ covers it.
 
 ## API keys
 
-Providers with API keys read them from their usual environment variables,
-such as `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`. Put them in the host's
-environment file. No sign-in step is needed.
+Every provider takes an API key and nothing else. blitzcrank has no login
+command and stores no credentials. It refuses to start on a login token such
+as `ANTHROPIC_OAUTH_TOKEN` or `COPILOT_GITHUB_TOKEN`, and on a provider that
+only offers a subscription login, such as `openai-codex`.
 
-## OAuth
+A key comes from the environment or from a file:
 
-OAuth providers sign in through the host command:
+| Source      | Example                                           |
+| ----------- | ------------------------------------------------- |
+| Environment | `OPENAI_API_KEY=sk-...`                           |
+| File        | `OPENAI_API_KEY_FILE=/run/secrets/openai_api_key` |
 
-```sh
-blitzcrank auth login openai
-blitzcrank auth status
-blitzcrank auth logout openai
-```
+The `_FILE` form works for any variable that ends in `_API_KEY`. The file holds
+the key alone. Setting both forms of one key stops the host at startup. Keys
+are read once, so restart the host after changing one.
 
-`openai` supports Sign in with ChatGPT. Open the URL the command prints,
-then either let the callback finish or paste the final redirect URL back into
-the terminal. Other OAuth providers use the same `auth login <provider>`.
-Auth commands need no service credentials and no model settings.
+When the run model's key runs out of credits or hits a spending limit, the host
+[says so in the thread](operations.md#reading-the-records).
 
-On NixOS, run these with `sudo`. [Deploy](deploy.md#sign-in-on-the-server)
-explains what that does to the service.
+On NixOS, name the files in
+[`services.blitzcrank.apiKeyFiles`](deploy.md#secrets).
 
-## Where credentials live
-
-Credentials go to `<BLITZCRANK_DATA_DIR>/auth.json`, or `data/auth.json` when
-running locally. `BLITZCRANK_AUTH_PATH` overrides the path, and the NixOS
-option is `services.blitzcrank.authFile`. The file must stay writable because
-the SDK saves refreshed OAuth tokens back to it. Next to it, `.device-id`
-holds a stable installation UUID used at login.
+## Custom providers
 
 blitzcrank ignores any Pi auth or model config already on the machine and keeps
 its built-in catalog pinned to the installed `@earendil-works/pi-ai` package

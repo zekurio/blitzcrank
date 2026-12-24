@@ -7,6 +7,7 @@ import type { ThreadUsage, ToolStep } from "./agent/session.ts"
 import type { WriteVerdict } from "./agent/write-gate.ts"
 import type { Helper } from "./helper.ts"
 import type { JsonValue } from "./services/http.ts"
+import type { WatchTarget, WatchWakePayload } from "./watch-types.ts"
 
 /**
  * A gateway is the only part of the host that knows where requests come from
@@ -39,6 +40,8 @@ export interface Inbound {
   admin: boolean
   /** For the gateway alone, to authorize the message again after a restart. */
   source: JsonValue
+  /** Present when a host watch woke this thread instead of a new user message. */
+  watch?: WatchWakePayload
 }
 
 /**
@@ -70,6 +73,8 @@ export type Notice =
       kind: "reply"
       /** The thread's totals the signature sums up, for a gateway that shows them itself. */
       usage: ThreadUsage
+      /** Host-formatted footer indicator when active watches remain on this thread. */
+      watching?: { text: string; targets: readonly WatchTarget[] }
     })
 
 interface NoticeText {

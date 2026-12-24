@@ -7,6 +7,7 @@ import type { Inbound } from "../src/gateway.ts"
 import { admitEffect, Places } from "../src/gateways/fluxer/admission.ts"
 import type { ChatArrival } from "../src/gateways/fluxer/chat.ts"
 import { FluxerClient } from "../src/gateways/fluxer/client.ts"
+import { messageContent } from "../src/gateways/fluxer/gateway.ts"
 
 class LocalClient extends FluxerClient {
   override startThreadEffect() {
@@ -128,4 +129,21 @@ test("user mentions and replies still address the bot", async () => {
     assert.deepEqual(result.triaged, ["Film fehlt"])
     assert.equal(result.submitted.length, 1)
   }
+})
+
+test("reply messages render the watch footer right above the model footer", () => {
+  const rendered = messageContent({
+    kind: "reply",
+    text: "Grabbed a replacement release.",
+    signature: "[blitzcrank w/ test:medium · 1.0k in · 200 out · $0.01]",
+    usage: { inputTokens: 1000, outputTokens: 200, costUsd: 0.01 },
+    watching: {
+      text: "👀 Watching: Sonarr download",
+      targets: [{ kind: "arr_download", service: "sonarr", itemId: 1 }],
+    },
+  })
+  assert.equal(
+    rendered,
+    "Grabbed a replacement release.\n\n-# 👀 Watching: Sonarr download\n-# [blitzcrank w/ test:medium · 1.0k in · 200 out · $0.01]",
+  )
 })

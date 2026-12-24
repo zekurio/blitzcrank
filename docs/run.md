@@ -37,10 +37,12 @@ only the message it comes with.
 
 - `step` names each tool call as it starts and says whether the tool may
   write. It never shows arguments. The full trace is in
-  `sessions/cli/<thread>.sqlite` under the data directory.
+  `0.0.1/sessions/cli/<thread>.sqlite` under the data directory.
 - `review` appears for each [write review](write-review.md) decision.
+- `watching` appears after `reply` when active host watches remain on the
+  thread. `blitzcrank run` exits immediately without polling them.
 - `usage` totals every run of the thread so far, the same as the reply footer
-  in a Fluxer thread. `costUsd` is null unless the provider bills per token.
+  in a Fluxer thread. `costUsd` is at list prices.
 - A run that ends without a message prints no `reply`.
 - A failed run ends with `"status":"failed"` and its error, and the command
   exits 1. Bad input fails before `run.started`.
@@ -50,7 +52,7 @@ Host logs go to stderr, so stdout carries only the run.
 ## Environment
 
 The command needs the host's environment: the three models, their
-credentials, `BLITZCRANK_MCP_URL`, and `BLITZCRANK_MCP_TOKEN`. It reads no
+[API keys](models.md#api-keys), `BLITZCRANK_MCP_URL`, and `BLITZCRANK_MCP_TOKEN`. It reads no
 `FLUXER_*` settings.
 
 A run here goes through the same journal, runner, and tools as the service.

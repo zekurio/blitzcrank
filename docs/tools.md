@@ -13,12 +13,12 @@ only on how the server is configured.
 
 ## Host tools
 
-| Tool                    | What it does                                                       |
-| ----------------------- | ------------------------------------------------------------------ |
-| `codemode`              | Runs QuickJS scripts that call MCP server tools as `tools.<name>`  |
-| `thread_history_search` | Searches text from other threads blitzcrank handled, as leads only |
-| `web_search`            | Searches the web through Firecrawl, when [enabled](#web-search)    |
-| `web_extract`           | Reads a web page through Firecrawl, when enabled                   |
+| Tool                    | What it does                                                                         |
+| ----------------------- | ------------------------------------------------------------------------------------ |
+| `codemode`              | Runs QuickJS scripts that call MCP server tools as `tools.<name>`                    |
+| `thread_history_search` | Searches text from other threads blitzcrank handled, as leads only                   |
+| `watch` / `unwatch`     | Asks the host to watch a download, Arr command, Silo job, or scan and wake on finish |
+| `web_search`            | Searches through the run model’s provider, when [enabled](#web-search)               |
 
 The agent has no `bash`, `edit`, or `write`.
 
@@ -54,15 +54,14 @@ input.
 
 ## Web search
 
-Web search is off by default and runs on the host. To turn it on, set
-`BLITZCRANK_WEB_PROVIDER=firecrawl` and put `FIRECRAWL_API_KEY` in the host's
-environment file. On NixOS, set `services.blitzcrank.webProvider =
-"firecrawl"`. Both tools are read-only.
+Set `BLITZCRANK_WEB_SEARCH=true` or `services.blitzcrank.webSearch = true;`
+on NixOS to allow public release and availability checks. Search is off by
+default. The host offers `web_search` for OpenAI Responses, Anthropic Messages
+and Google Gemini models with native search. Other providers get no web tool.
+The model and account must support search at the configured API endpoint.
 
-`FIRECRAWL_URL` points the tools at another Firecrawl-compatible endpoint,
-such as a fake one for tests.
-
-Firecrawl fetches pages itself, so blitzcrank can't check which address a
-fetch reaches. With the hosted API that's Firecrawl's problem. With a
-self-hosted instance inside your network, a URL in any chat message could
-reach your internal services. Don't run one there.
+Each lookup sends a short query to the run model in a separate request with
+only the provider's search tool. The host returns a summary and source links
+to the agent. It discards answers without search evidence or usable citations.
+It never fetches the links itself. Search and model charges for this request
+are separate from the thread's token and cost totals.

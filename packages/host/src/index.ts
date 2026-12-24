@@ -2,7 +2,6 @@ import { Console } from "node:console"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
 
-import type { ModelRuntime } from "@earendil-works/pi-coding-agent"
 import { McpAuthRequiredError } from "@earendil-works/pi-mcp"
 import { runMain } from "@effect/platform-bun/BunRuntime"
 import {
@@ -19,7 +18,6 @@ import {
 
 import { ThreadRunner } from "./agent/runner.ts"
 import { createWriteJudge } from "./agent/write-gate.ts"
-import { createHostModelRuntime } from "./auth.ts"
 import { loadConfig, type Config } from "./config.ts"
 import { Gateways, type GatewayHost, type Intake } from "./gateway.ts"
 import {
@@ -32,9 +30,11 @@ import { createFluxerGateway } from "./gateways/fluxer/gateway.ts"
 import { createHelper, resolveChatModel } from "./helper.ts"
 import { JobStore } from "./jobs.ts"
 import { connectMcpEffect } from "./mcp/client.ts"
+import { createHostModelRuntime } from "./model-runtime.ts"
 import { startHealthServer, type HealthServer } from "./server.ts"
 import { storageIO } from "./storage.ts"
 import { ThreadWork } from "./thread-work.ts"
+import { WatchService } from "./watches.ts"
 
 /**
  * Total shutdown budget. An active mutation gets time to finish and report,
@@ -96,13 +96,25 @@ export function startServerEffect(): Effect.Effect<void, unknown> {
     ])
     yield* checkMcpEffect(config)
     yield* storageIO(() => mkdir(config.dataDir, { recursive: true }))
-    const jobs = new JobStore(path.join(config.dataDir, "jobs.sqlite"))
+    const jobs = yield* storageIO(() =>
+      JobStore.open(path.join(config.dataDir, "jobs.sqlite")),
+    )
+    const watchSignal = { notify: () => {} }
     const work = new ThreadWork(
-      new ThreadRunner(config, runtime, judge, jobs, gateways),
+      new ThreadRunner(config, runtime, judge, jobs, gateways, () =>
+        watchSignal.notify(),
+      ),
       gateways,
       jobs,
       config.maxParallelRuns,
     )
+    const watches = new WatchService({
+      mcpConfig: config.mcp,
+      jobs,
+      gateways,
+      work,
+    })
+    watchSignal.notify = () => watches.notify()
 
     // Gateways that listen connect before recovery, so a platform that cannot
     // be reached stops the service before a recovered run starts. What they
@@ -126,9 +138,13 @@ export function startServerEffect(): Effect.Effect<void, unknown> {
       yield* work.restoreEffect()
       const listener = startHealthServer({
         port: config.port,
-        stats: () => ({ queued: work.queue.size }),
+        stats: async () => ({
+          queued: work.queue.size,
+          watching: (await Effect.runPromise(jobs.activeWatches())).length,
+        }),
       })
       yield* admission.open
+      yield* watches.startEffect().pipe(Scope.provide(listening))
       return listener
     }).pipe(
       // Admission never opened, so every message still waiting on it is
@@ -150,7 +166,7 @@ export function startServerEffect(): Effect.Effect<void, unknown> {
             ? "signal received"
             : String(Cause.squash(exit.cause))
           : "stopped"
-        return shutdownEffect(reason, server, listening, work, jobs, runtime)
+        return shutdownEffect(reason, server, listening, work, jobs)
       }),
     )
   })
@@ -180,15 +196,15 @@ export function runEventEffect(): Effect.Effect<void, unknown> {
     const judge = models.judge
     yield* storageIO(() => mkdir(config.dataDir, { recursive: true }))
     const jobs = yield* Effect.acquireRelease(
-      Effect.try({
-        try: () => new JobStore(path.join(config.dataDir, "jobs.sqlite")),
+      Effect.tryPromise({
+        try: () => JobStore.open(path.join(config.dataDir, "jobs.sqlite")),
         catch: (cause) =>
           new Error(
             `Cannot open the journal in ${config.dataDir} (${cause instanceof Error ? cause.message : String(cause)}); one host process, the service included, may use a data directory at a time`,
             { cause },
           ),
       }),
-      (store) => Effect.sync(() => store.close()),
+      (store) => store.close(),
     )
     const work = new ThreadWork(
       new ThreadRunner(config, runtime, judge, jobs, gateways),
@@ -196,13 +212,11 @@ export function runEventEffect(): Effect.Effect<void, unknown> {
       jobs,
       1,
     )
-    const job = yield* work
-      .runOnceEffect(event, (runId) =>
-        Effect.sync(() =>
-          writeEvent({ type: "run.started", runId, thread: event.thread.id }),
-        ),
-      )
-      .pipe(Effect.ensuring(settleCredentialsEffect(runtime)))
+    const job = yield* work.runOnceEffect(event, (runId) =>
+      Effect.sync(() =>
+        writeEvent({ type: "run.started", runId, thread: event.thread.id }),
+      ),
+    )
     const completed = job.status === "completed"
     writeEvent({
       type: "run.finished",
@@ -283,22 +297,8 @@ function checkMcpEffect(config: Config) {
 }
 
 /**
- * Waits for credential writes in flight, such as an OAuth refresh, so a
- * rotated token reaches the auth file before the process exits.
- */
-function settleCredentialsEffect(runtime: ModelRuntime): Effect.Effect<void> {
-  return Effect.tryPromise(() => runtime.settleCredentialWrites()).pipe(
-    Effect.catch((cause) =>
-      Effect.sync(() =>
-        console.warn("[shutdown] credential writes did not settle:", cause),
-      ),
-    ),
-  )
-}
-
-/**
- * Stops listening, the queue, and HTTP, gives runs the grace budget, and
- * settles credentials before the main fiber exits.
+ * Stops listening, the queue, and HTTP, and gives runs the grace budget
+ * before the main fiber exits.
  */
 function shutdownEffect(
   reason: string,
@@ -306,7 +306,6 @@ function shutdownEffect(
   listening: Scope.Closeable,
   work: ThreadWork,
   jobs: JobStore,
-  runtime: ModelRuntime,
 ): Effect.Effect<void> {
   return Effect.gen(function* () {
     console.log(`[shutdown] ${reason}; stopping`)
@@ -332,12 +331,7 @@ function shutdownEffect(
     )
     // A deadline does not interrupt writes. Keep their journal open until the
     // process exits; closing it under an active tool would lose its outcome.
-    if (work.queue.size === 0) jobs.close()
-    yield* withDeadline(
-      settleCredentialsEffect(runtime),
-      deadline,
-      "[shutdown] credential writes did not settle in time",
-    )
+    if (work.queue.size === 0) yield* jobs.close()
     console.log("[shutdown] bye")
   }).pipe(
     Effect.catchCause((cause) =>

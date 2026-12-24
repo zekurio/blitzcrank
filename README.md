@@ -38,10 +38,10 @@ the service API keys and the media mounts. Each read or write the agent can
 make is one tool on this server, defined in the
 [service tables](packages/mcp/src/services).
 
-A run starts with a few host tools and loads server tools with `tool_search`
-as it needs them. Before any write that can remove or change media, a second
-model reviews it and can hold it. A thread never has two runs at once, and
-nothing runs on a timer.
+Before any write that can remove or change media, a second model reviews it and
+can hold it. A thread never has two runs at once. When a fix starts background
+work such as a redownload or a Silo job, the agent can ask the host to watch it
+over read-only MCP reads and wake the thread once it finishes or fails.
 
 blitzcrank uses Pi Durable as an SDK dependency. It does not package or launch
 the Pi app.
@@ -52,7 +52,7 @@ Work through these in order.
 
 1. [Deploy on NixOS](docs/deploy.md) with both services, on one machine or
    two.
-2. [Pick the models](docs/models.md) and sign in to their providers.
+2. [Pick the models](docs/models.md) and set their providers' API keys.
 3. [Connect Silo](docs/silo.md): create an admin API key, and optionally set
    `SILO_PUBLIC_URL` for request links.
 4. [Create the Fluxer bot](docs/fluxer.md) and choose who it answers.

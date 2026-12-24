@@ -28,6 +28,7 @@ Add `github:zekurio/blitzcrank` as a flake input, then:
       FLUXER_TRIAGE_MODEL = "opencode/jev-1.13";
     };
     environmentFile = "/run/secrets/blitzcrank.env";
+    apiKeyFiles.OPENAI_API_KEY = "/run/secrets/openai_api_key"; # optional
   };
 
   services.blitzcrank-mcp = {
@@ -52,10 +53,23 @@ server and stops it first.
 Each service reads its own environment file.
 
 The host's file holds `FLUXER_BOT_TOKEN`, `BLITZCRANK_MCP_TOKEN`, and any
-provider API keys such as `ANTHROPIC_API_KEY`. Add `FIRECRAWL_API_KEY` if you
-turn on [web search](tools.md#web-search).
+provider API keys such as `ANTHROPIC_API_KEY`. Optional [web search](tools.md#web-search)
+uses the run model’s key.
 [`packages/host/.env.example`](../packages/host/.env.example) lists every host
 setting.
+
+To keep an API key in a file of its own, such as one sops-nix or agenix
+writes, name it in `services.blitzcrank.apiKeyFiles` under its variable:
+
+```nix
+services.blitzcrank.apiKeyFiles = {
+  OPENAI_API_KEY = config.sops.secrets.openai_api_key.path;
+};
+```
+
+systemd reads these files as root, so they can stay readable by root alone.
+Leave a key named here out of the environment file. A changed file takes effect
+when the service restarts, which sops-nix can do with `restartUnits`.
 
 The server's file holds the same `BLITZCRANK_MCP_TOKEN` plus each service's
 URL and API key, including the [Silo admin key](silo.md). Set
@@ -87,28 +101,7 @@ each. Point the host's `mcpUrl` at the remote endpoint.
 The bearer token goes with every request, so keep it off open networks. On
 the media server, either set `services.blitzcrank-mcp.host` to a private
 interface address, or keep loopback and put a TLS reverse proxy in front. The
-module opens no firewall ports. The server needs no model or sign-in settings.
-
-## Sign in on the server
-
-The module installs the `blitzcrank` command. If a provider uses OAuth
-instead of an API key, sign in once:
-
-```sh
-sudo blitzcrank auth login openai
-sudo blitzcrank auth status
-```
-
-The command runs as the service user, with the service's environment and
-credential path. It stops the service while it runs and puts it back in the
-state it found it, running or stopped. Run it in an interactive terminal. SSH
-works.
-
-To restore credentials from a secret instead, set
-`services.blitzcrank.authSeedFile`. The service copies the seed into place
-only when the credential file is missing or the seed changed, so a rebuild
-never overwrites refreshed tokens. Refresh tokens rotate, so the seed goes
-stale after first use. It restores a host once, then the two drift apart.
+module opens no firewall ports. The server needs no model settings.
 
 ## State
 

@@ -27,11 +27,6 @@ async function dispatch(selected: Exclude<Command, { kind: "help" }>) {
     server.runServerMain()
     return
   }
-  if (selected.kind === "run") {
-    const host = await import("./index.ts")
-    host.runEventMain()
-    return
-  }
-  const auth = await import("./auth.ts")
-  auth.runAuthMain(selected.command)
+  const host = await import("./index.ts")
+  host.runEventMain()
 }

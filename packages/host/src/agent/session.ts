@@ -7,6 +7,7 @@ import { Effect } from "effect"
 
 import { SIGNATURE_PREFIX } from "../gateway.ts"
 import type { McpNamespace } from "../mcp/tools.ts"
+import type { WatchIntent } from "../watch-types.ts"
 import { parseModelSpec } from "./durable-model.ts"
 import { runDurableTurn } from "./durable.ts"
 import { SdkError } from "./effect.ts"
@@ -26,8 +27,8 @@ export interface ThreadUsage {
   /** Fresh input and cache writes. Cache reads are left out. */
   inputTokens: number
   outputTokens: number
-  /** At list prices. Undefined unless the provider bills per token. */
-  costUsd: number | undefined
+  /** At list prices. */
+  costUsd: number
 }
 function formatTokens(count: number): string {
   if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(2)}M`
@@ -39,9 +40,7 @@ function formatCost(costUsd: number): string {
 }
 export function usageAnchor(spec: string, usage: ThreadUsage): string {
   const prefix = modelAnchor(spec).slice(0, -1)
-  const cost =
-    usage.costUsd === undefined ? "" : ` · ${formatCost(usage.costUsd)}`
-  return `${prefix} · ${formatTokens(usage.inputTokens)} in · ${formatTokens(usage.outputTokens)} out${cost}]`
+  return `${prefix} · ${formatTokens(usage.inputTokens)} in · ${formatTokens(usage.outputTokens)} out · ${formatCost(usage.costUsd)}]`
 }
 /** A tool call a run starts, for the thread's live status line. */
 export interface ToolStep {
@@ -113,11 +112,15 @@ export interface DurableTurnFailure {
   kind: "unsafe-interrupted" | "policy-changed" | "unanswered"
   message: string
   toolNames: string[]
+  /** Names the spent credits or spending limit that ended the run, if one did. */
+  spendLimit?: string
 }
 export interface AgentTurnResult {
   /** The message that ended the run, from the submission's answer entry. */
   text: string
   usage: ThreadUsage
+  /** Ordered watch/unwatch intents journaled by completed host tool calls. */
+  watchIntents: WatchIntent[]
   failure?: DurableTurnFailure
 }
 function resolveSkillsDir(): string {
@@ -253,7 +256,7 @@ function skillsPromptFor(opts: AgentTurnOptions): string {
   return formatSkillsPrompt(relevant)
 }
 
-/** Coding-agent supplies auth and discovery, never execution. */
+/** Coding-agent supplies API keys and discovery, never execution. */
 export function runAgentTurnEffect(
   opts: AgentTurnOptions,
 ): Effect.Effect<AgentTurnResult, SdkError> {

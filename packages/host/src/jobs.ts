@@ -1,9 +1,24 @@
-import { Database } from "bun:sqlite"
 import { randomUUID } from "node:crypto"
 
-import { Cause, Effect } from "effect"
+import { SQL } from "bun"
+import { and, count, eq, inArray, lte, min, sql } from "drizzle-orm"
+import { drizzle } from "drizzle-orm/sqlite-proxy"
+import { Cause, Effect, Semaphore } from "effect"
 
 import { errorKind, logEvent } from "./log.ts"
+import { jobs, actions, watches, initialSchema } from "./schema.ts"
+import type { JsonValue } from "./services/http.ts"
+import {
+  MAX_WATCHES_PER_THREAD,
+  watchTargetKey,
+  watchTtlMs,
+  type WatchBaseline,
+  type WatchIntent,
+  type WatchOutcome,
+  type WatchRecord,
+  type WatchStatus,
+  type WatchThread,
+} from "./watch-types.ts"
 
 export type JobStatus =
   | "queued"
@@ -35,137 +50,191 @@ function json(value: unknown): string {
   return result
 }
 
-/** One host owns admission and execution. Ownership uses a separate database,
- * so its lifetime lock never holds a transaction on the journal itself. */
+const unfinished = sql`${jobs.status} IN ('queued','running','cancelling')`
+const active = sql`${watches.status} = 'active'`
+
+function decodeJob({
+  id,
+  payload,
+  createdAt,
+  status,
+  error,
+}: typeof jobs.$inferSelect): Job {
+  return {
+    id,
+    payload: JSON.parse(payload) as unknown,
+    createdAt,
+    status,
+    ...(error === null ? {} : { error }),
+  }
+}
+function decodeWatch({
+  source,
+  lastPolledAt,
+  outcome,
+  ...row
+}: typeof watches.$inferSelect): WatchRecord {
+  return {
+    ...row,
+    source: JSON.parse(source) as JsonValue,
+    ...(lastPolledAt === null ? {} : { lastPolledAt }),
+    ...(outcome === null ? {} : { outcome }),
+  }
+}
+
+// Drizzle's bun-sql driver speaks PostgreSQL. SQLite proxy accepts positional
+// rows from Bun SQL's SQLite adapter, with a single row for get().
+function journal(client: SQL) {
+  return drizzle(async (query, params, method) => {
+    const rows = await client.unsafe<unknown[][]>(query, params).values()
+    return { rows: method === "get" ? rows[0]! : rows }
+  })
+}
+
 export class JobStore {
-  private readonly db: Database
-  private readonly owner: Database
+  private readonly db
+  private readonly lock = Semaphore.makeUnsafe(1)
+  private constructor(
+    private readonly client: SQL,
+    private readonly owner: SQL,
+  ) {
+    this.db = journal(client)
+  }
 
-  constructor(path: string) {
-    this.owner = new Database(`${path}.owner`, { create: true })
-    this.owner.run(
-      "PRAGMA busy_timeout = 0; PRAGMA journal_mode = MEMORY; BEGIN EXCLUSIVE",
-    )
-    this.db = new Database(path, { create: true })
-    const version =
-      this.db.query<{ user_version: number }, []>("PRAGMA user_version").get()
-        ?.user_version ?? 0
-    if (version < 1) {
-      const hasSchema =
-        this.db.query("SELECT 1 FROM sqlite_master LIMIT 1").get() !== null
-      // Switch to WAL under default synchronous=FULL so page 1 persists, then
-      // avoid an extra fsync for empty schema DDL on a brand-new DB before
-      // restoring synchronous=FULL immediately. The first real job insert
-      // fsyncs the WAL with both schema and row frames atomically.
-      this.db.run("PRAGMA journal_mode = WAL;")
-      this.db.run(
-        hasSchema
-          ? "PRAGMA synchronous = FULL;"
-          : "PRAGMA synchronous = NORMAL;",
+  static async open(path: string) {
+    const owner = new SQL({
+      adapter: "sqlite",
+      filename: path + ".owner",
+      create: true,
+    })
+    const client = new SQL({ adapter: "sqlite", filename: path, create: true })
+    try {
+      // Keep the exclusive lifetime lock off the journal connection.
+      await owner.unsafe(
+        "PRAGMA busy_timeout=0; PRAGMA journal_mode=MEMORY; BEGIN EXCLUSIVE",
       )
-      this.db.run(`
-        BEGIN IMMEDIATE;
-        CREATE TABLE IF NOT EXISTS jobs (
-          sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-          id TEXT NOT NULL UNIQUE, payload TEXT NOT NULL,
-          createdAt INTEGER NOT NULL, status TEXT NOT NULL, error TEXT
-        );
-        CREATE TABLE IF NOT EXISTS actions (
-          jobId TEXT NOT NULL REFERENCES jobs(id), key TEXT NOT NULL,
-          result TEXT, PRIMARY KEY(jobId, key)
-        );
-        -- Finished jobs stay for review, so without this every lookup of the
-        -- unfinished ones would read the whole history.
-        CREATE INDEX IF NOT EXISTS jobs_unfinished ON jobs(sequence)
-          WHERE status IN ('queued', 'running', 'cancelling');
-        PRAGMA user_version = 1;
-        COMMIT;
-      `)
-      if (!hasSchema) this.db.run("PRAGMA synchronous = FULL;")
-      return
+      await client.unsafe(
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON",
+      )
+      const [row] = await client.unsafe<{ user_version: number }[]>(
+        "PRAGMA user_version",
+      )
+      if (row?.user_version !== 0 && row?.user_version !== 1)
+        throw new Error("Unsupported journal schema")
+      if (row.user_version === 0) await client.unsafe(initialSchema)
+      return new JobStore(client, owner)
+    } catch (error) {
+      await Promise.allSettled([client.close(), owner.close()])
+      throw error
     }
-    this.db.run("PRAGMA synchronous = FULL;")
   }
 
-  create<T>(payload: T, id: string = randomUUID()): Job<T> {
-    const existing = this.get(id)
-    if (existing) return existing as Job<T>
-    const createdAt = Date.now()
-    this.db
-      .query("INSERT INTO jobs(id,payload,createdAt,status) VALUES(?,?,?,?)")
-      .run(id, json(payload), createdAt, "queued")
-    logEvent("job.queued", { runId: id })
-    return { id, payload, createdAt, status: "queued" }
+  // Never interleave another fiber's statement with an open transaction.
+  private access<T>(operation: () => Promise<T>) {
+    return this.lock
+      .withPermit(Effect.promise(operation))
+      .pipe(Effect.uninterruptible)
   }
 
-  get(id: string): Job | undefined {
-    const row = this.db
-      .query<Record<string, unknown>, [string]>(
-        "SELECT * FROM jobs WHERE id = ?",
-      )
-      .get(id)
-    return row ? this.decode(row) : undefined
+  close() {
+    return this.access(async () => {
+      try {
+        await this.client.close()
+      } finally {
+        await this.owner.close()
+      }
+    })
   }
 
-  pending(): Job[] {
-    return this.db
-      .query<Record<string, unknown>, []>(
-        `SELECT * FROM jobs
-         WHERE status IN ('queued', 'running', 'cancelling')
-         ORDER BY sequence`,
-      )
-      .all()
-      .map((row) => this.decode(row))
+  create<T>(payload: T, id: string = randomUUID()) {
+    return this.access(async (): Promise<Job<T>> => {
+      const existing = await this.db
+        .select()
+        .from(jobs)
+        .where(eq(jobs.id, id))
+        .get()
+      if (existing) return decodeJob(existing) as Job<T>
+      const createdAt = Date.now()
+      await this.db
+        .insert(jobs)
+        .values({ id, payload: json(payload), createdAt, status: "queued" })
+      logEvent("job.queued", { runId: id })
+      return { id, payload, createdAt, status: "queued" }
+    })
   }
 
-  markRunning(id: string): void {
-    // Job admission (`queued`) is already fsynced on disk, and recovery treats
-    // `queued` and `running` identically, so this transition needs no barrier.
-    this.withNormalSync(() => this.mark(id, "running"))
-  }
-  markCompleted(id: string): void {
-    this.mark(id, "completed")
-  }
-  markFailed(id: string, error: unknown): void {
-    this.mark(id, "failed", String(error))
-    this.db
-      .query("UPDATE jobs SET error=? WHERE id=? AND status='cancelling'")
-      .run(String(error), id)
-    logEvent("job.failure", { runId: id, error: errorKind(error) }, "error")
-  }
-  requestCancel(id: string): void {
-    this.mark(id, "cancelling")
-  }
-  markCancelled(id: string): void {
-    const changed = this.db
-      .query(
-        "UPDATE jobs SET status='cancelled',error=NULL WHERE id=? AND status IN ('queued','running','cancelling')",
-      )
-      .run(id)
-    if (changed.changes > 0) logEvent("job.cancelled", { runId: id })
+  get(id: string) {
+    return this.access(async () => {
+      const row = await this.db.select().from(jobs).where(eq(jobs.id, id)).get()
+      return row && decodeJob(row)
+    })
   }
 
-  /**
-   * Runs a job's task while the job is unfinished and records how it ended.
-   * A job that ended already, such as one admitted twice, does not run again.
-   */
-  runEffect(
-    id: string,
-    task: () => Effect.Effect<void, unknown>,
-  ): Effect.Effect<void, unknown> {
-    return Effect.suspend(() => {
-      const status = this.get(id)?.status
+  pending() {
+    return this.access(async () =>
+      (
+        await this.db
+          .select()
+          .from(jobs)
+          .where(unfinished)
+          .orderBy(jobs.sequence)
+      ).map(decodeJob),
+    )
+  }
+
+  private mark(id: string, status: JobStatus, error: string | null = null) {
+    return this.access(async () => {
+      const changed = await this.db
+        .update(jobs)
+        .set({ status, error })
+        .where(
+          and(
+            eq(jobs.id, id),
+            status === "cancelled"
+              ? unfinished
+              : inArray(jobs.status, ["queued", "running"]),
+          ),
+        )
+        .returning({ id: jobs.id })
+      if (changed.length) logEvent(`job.${status}`, { runId: id })
+    })
+  }
+
+  markFailed(id: string, error: unknown) {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.mark(id, "failed", String(error))
+      yield* this.access(async () => {
+        await this.db
+          .update(jobs)
+          .set({ error: String(error) })
+          .where(and(eq(jobs.id, id), eq(jobs.status, "cancelling")))
+      })
+      logEvent("job.failure", { runId: id, error: errorKind(error) }, "error")
+    })
+  }
+
+  requestCancel(id: string) {
+    return this.mark(id, "cancelling")
+  }
+
+  markCancelled(id: string) {
+    return this.mark(id, "cancelled")
+  }
+
+  runEffect(id: string, task: () => Effect.Effect<void, unknown>) {
+    return Effect.gen({ self: this }, function* () {
+      const status = (yield* this.get(id))?.status
       if (
         status !== "queued" &&
         status !== "running" &&
         status !== "cancelling"
       )
-        return Effect.void
-      this.markRunning(id)
-      return Effect.suspend(task).pipe(
-        Effect.tap(() => Effect.sync(() => this.markCompleted(id))),
+        return
+      yield* this.mark(id, "running")
+      yield* Effect.suspend(task).pipe(
+        Effect.tap(() => this.mark(id, "completed")),
         Effect.catchCause((cause) =>
-          Effect.sync(() => this.markFailed(id, Cause.squash(cause))).pipe(
+          this.markFailed(id, Cause.squash(cause)).pipe(
             Effect.andThen(Effect.failCause(cause)),
           ),
         ),
@@ -179,104 +248,266 @@ export class JobStore {
     effect: Effect.Effect<T, E>,
     options: { replaySafe?: boolean } = {},
   ): Effect.Effect<T, E | Error> {
-    return Effect.suspend<T, E | Error, never>(() => {
-      if (!this.get(jobId))
-        return Effect.fail(new Error(`Unknown job ${jobId}`))
-      const action = this.db
-        .query<{ result: string | null }, [string, string]>(
-          "SELECT result FROM actions WHERE jobId=? AND key=?",
-        )
-        .get(jobId, key)
-      if (action !== null && action.result !== null) {
-        const recorded = JSON.parse(action.result) as { value?: T }
+    return Effect.gen({ self: this }, function* () {
+      if (!(yield* this.get(jobId)))
+        return yield* Effect.fail(new Error(`Unknown job ${jobId}`))
+      const match = and(eq(actions.jobId, jobId), eq(actions.key, key))
+      // Commit unsafe intent before releasing the lock to run the action.
+      const action = yield* this.access(async () => {
+        const row = await this.db.select().from(actions).where(match).get()
+        if (!row && !options.replaySafe)
+          await this.db.insert(actions).values({ jobId, key })
+        return row
+      })
+      if (action?.result) {
         logEvent("action.replayed", { runId: jobId, action: key })
-        return Effect.succeed(recorded.value as T)
+        return action.result.value as T
       }
-      if (action !== null && !options.replaySafe) {
+      if (action && !options.replaySafe) {
         logEvent(
           "action.review_required",
           { runId: jobId, action: key },
           "error",
         )
-        return Effect.fail(new UncertainActionError(jobId, key))
+        return yield* Effect.fail(new UncertainActionError(jobId, key))
       }
-      // Replay-safe actions do not require an intent row before running: a
-      // crash before completion simply re-runs them, so persisting only the
-      // completed result avoids an extra synchronous=FULL disk flush.
-      if (action === null && !options.replaySafe) {
-        this.db
-          .query("INSERT INTO actions(jobId,key) VALUES(?,?)")
-          .run(jobId, key)
-      }
-      logEvent("action.started", {
-        runId: jobId,
-        action: key,
-        retry: action !== null,
+      logEvent("action.started", { runId: jobId, action: key, retry: !!action })
+      const value = yield* effect
+      yield* this.access(async () => {
+        const result = { value }
+        await this.db
+          .insert(actions)
+          .values({ jobId, key, result })
+          .onConflictDoUpdate({
+            target: [actions.jobId, actions.key],
+            set: { result },
+          })
       })
-      return effect.pipe(
-        Effect.tap((value) =>
-          Effect.sync(() => {
-            if (options.replaySafe) {
-              // Replay-safe results can be recomputed after power loss and are
-              // flushed atomically by the next synchronous=FULL barrier.
-              this.withNormalSync(() => {
-                this.db
-                  .query(
-                    "INSERT OR REPLACE INTO actions(jobId,key,result) VALUES(?,?,?)",
-                  )
-                  .run(jobId, key, json({ value }))
-              })
-            } else {
-              this.db
-                .query("UPDATE actions SET result=? WHERE jobId=? AND key=?")
-                .run(json({ value }), jobId, key)
-            }
-            logEvent("action.completed", { runId: jobId, action: key })
-          }),
-        ),
-      )
+      logEvent("action.completed", { runId: jobId, action: key })
+      return value
     })
   }
 
-  actions(jobId: string): { key: string; completed: boolean }[] {
-    return this.db
-      .query<{ key: string; result: string | null }, [string]>(
-        "SELECT key,result FROM actions WHERE jobId=?",
+  actions(jobId: string) {
+    return this.access(async () =>
+      this.db
+        .select({
+          key: actions.key,
+          completed: sql`${actions.result} IS NOT NULL`.mapWith(Boolean),
+        })
+        .from(actions)
+        .where(eq(actions.jobId, jobId))
+        .all(),
+    )
+  }
+
+  activeWatches(threadKey?: string) {
+    return this.access(async () =>
+      (
+        await this.db
+          .select()
+          .from(watches)
+          .where(
+            and(
+              active,
+              threadKey === undefined
+                ? undefined
+                : eq(watches.threadKey, threadKey),
+            ),
+          )
+          .orderBy(watches.createdAt, watches.id)
+      ).map(decodeWatch),
+    )
+  }
+
+  dueWatches(now: number) {
+    return this.access(async () =>
+      (
+        await this.db
+          .select()
+          .from(watches)
+          .where(and(active, lte(watches.nextPollAt, now)))
+          .orderBy(watches.nextPollAt, watches.createdAt)
+      ).map(decodeWatch),
+    )
+  }
+
+  nextWatchPollAt() {
+    return this.access(
+      async () =>
+        (
+          await this.db
+            .select({ next: min(watches.nextPollAt) })
+            .from(watches)
+            .where(active)
+            .get()
+        )?.next ?? undefined,
+    )
+  }
+
+  getWatch(id: string) {
+    return this.access(async () => {
+      const row = await this.db
+        .select()
+        .from(watches)
+        .where(eq(watches.id, id))
+        .get()
+      return row && decodeWatch(row)
+    })
+  }
+
+  applyWatches(input: {
+    threadKey: string
+    thread: WatchThread
+    runId: string
+    admin: boolean
+    source: JsonValue
+    chain: number
+    now: number
+    firstPollDelayMs: number
+    intents: readonly WatchIntent[]
+    baselines: Readonly<Record<string, WatchBaseline>>
+  }) {
+    const thread = and(active, eq(watches.threadKey, input.threadKey))
+    return this.access(() =>
+      this.db.transaction(
+        async (tx) => {
+          for (const intent of input.intents) {
+            if (intent.op === "unwatch") {
+              const changed = await tx
+                .update(watches)
+                .set({ status: "cancelled" })
+                .where(and(thread, eq(watches.id, intent.watchId)))
+                .returning({ id: watches.id })
+              if (changed.length)
+                logEvent("watch.cancelled", {
+                  watchId: intent.watchId,
+                  runId: input.runId,
+                  thread: input.threadKey,
+                })
+              continue
+            }
+            const targetKey = watchTargetKey(intent.target)
+            await tx
+              .update(watches)
+              .set({ status: "cancelled" })
+              .where(and(thread, eq(watches.targetKey, targetKey)))
+            const total = await tx
+              .select({ n: count() })
+              .from(watches)
+              .where(thread)
+              .get()
+            if ((total?.n ?? 0) >= MAX_WATCHES_PER_THREAD) continue
+            const id = randomUUID()
+            await tx.insert(watches).values({
+              id,
+              threadKey: input.threadKey,
+              thread: input.thread,
+              runId: input.runId,
+              targetKey,
+              target: intent.target,
+              reason: intent.reason,
+              admin: input.admin,
+              source: json(input.source),
+              chain: input.chain,
+              status: "active",
+              baseline: input.baselines[targetKey] ?? {
+                armedAt: new Date(input.now).toISOString(),
+              },
+              createdAt: input.now,
+              expiresAt: input.now + watchTtlMs(intent.target),
+              nextPollAt: input.now + input.firstPollDelayMs,
+            })
+            logEvent("watch.armed", {
+              watchId: id,
+              runId: input.runId,
+              thread: input.threadKey,
+              kind: intent.target.kind,
+              chain: input.chain,
+            })
+          }
+          return (
+            await tx
+              .select()
+              .from(watches)
+              .where(thread)
+              .orderBy(watches.createdAt, watches.id)
+          ).map(decodeWatch)
+        },
+        { behavior: "immediate" },
+      ),
+    )
+  }
+
+  updateWatchPoll(
+    id: string,
+    update: Required<
+      Pick<
+        WatchRecord,
+        "baseline" | "nextPollAt" | "lastPolledAt" | "consecutiveErrors"
+      >
+    >,
+  ) {
+    return this.access(async () => {
+      await this.db
+        .update(watches)
+        .set(update)
+        .where(and(active, eq(watches.id, id)))
+    })
+  }
+
+  closeWatch(
+    id: string,
+    status: Extract<WatchStatus, "cancelled" | "expired" | "denied">,
+    outcome?: WatchOutcome,
+  ) {
+    return this.access(async () => {
+      const changed = await this.db
+        .update(watches)
+        .set({ status, outcome: outcome ?? null })
+        .where(and(active, eq(watches.id, id)))
+        .returning({ id: watches.id })
+      if (changed.length) logEvent(`watch.${status}`, { watchId: id })
+      return changed.length > 0
+    })
+  }
+
+  /** A failed enqueue must roll back the watch transition too. */
+  triggerWatchAndCreateJob<T>(
+    watchId: string,
+    outcome: WatchOutcome,
+    payload: T,
+    jobId: string = randomUUID(),
+  ) {
+    return this.access(async () => {
+      const created = await this.db.transaction(
+        async (tx): Promise<Job<T> | undefined> => {
+          const changed = await tx
+            .update(watches)
+            .set({ status: "triggered", outcome })
+            .where(and(active, eq(watches.id, watchId)))
+            .returning({ id: watches.id })
+          if (!changed.length) return undefined
+          const createdAt = Date.now()
+          await tx.insert(jobs).values({
+            id: jobId,
+            payload: json(payload),
+            createdAt,
+            status: "queued",
+          })
+          return { id: jobId, payload, createdAt, status: "queued" }
+        },
+        { behavior: "immediate" },
       )
-      .all(jobId)
-      .map((row) => ({ key: row.key, completed: row.result !== null }))
-  }
-
-  close(): void {
-    this.db.close()
-    this.owner.close()
-  }
-
-  private withNormalSync(fn: () => void): void {
-    this.db.run("PRAGMA synchronous = NORMAL;")
-    try {
-      fn()
-    } finally {
-      this.db.run("PRAGMA synchronous = FULL;")
-    }
-  }
-
-  private mark(id: string, status: JobStatus, error?: string): void {
-    const changed = this.db
-      .query(
-        "UPDATE jobs SET status=?,error=? WHERE id=? AND status IN ('queued','running')",
-      )
-      .run(status, error ?? null, id)
-    if (changed.changes > 0) logEvent(`job.${status}`, { runId: id })
-  }
-
-  private decode(row: Record<string, unknown>): Job {
-    return {
-      id: String(row.id),
-      payload: JSON.parse(String(row.payload)) as unknown,
-      createdAt: Number(row.createdAt),
-      status: String(row.status) as JobStatus,
-      ...(row.error === null ? {} : { error: String(row.error) }),
-    }
+      if (created) {
+        logEvent("watch.triggered", {
+          watchId,
+          runId: jobId,
+          outcome: outcome.kind,
+        })
+        logEvent("job.queued", { runId: jobId })
+      }
+      return created
+    })
   }
 }

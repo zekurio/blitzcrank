@@ -22,4 +22,4 @@ Use SAB writes only for accidental pauses, failures whose cause is fixed, or con
 - `sabnzbd_pause_job` / `sabnzbd_resume_job`: require concrete downloader reason and consistent Arr state; respect global pauses and schedules.
 - `sabnzbd_change_category` / `sabnzbd_set_priority`: for wrong category or jobs stuck behind unrelated work. Arrs track only their own category, so read `sabnzbd_categories` and other Arr jobs first before moving one.
 
-While repair, unpack, or post-processing is active, wait: do not manual-import, remove, blocklist, retry, search, or refresh.
+While repair, unpack, or post-processing is active, wait: do not manual-import, remove, blocklist, retry, search, or refresh. Call `watch` (`arr_download` for Arr-tracked releases, `sabnzbd_job` for standalone SAB jobs) so the host wakes this thread once it completes or fails.

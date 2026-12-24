@@ -37,6 +37,12 @@ import { createReadTool } from "@earendil-works/pi-durable/tools"
 import { errorKind, logEvent } from "../log.ts"
 import { HttpError } from "../services/http.ts"
 import { ToolError } from "../tools/common.ts"
+import {
+  isWatchIntent,
+  UNWATCH_TOOL,
+  WATCH_TOOL,
+  type WatchIntent,
+} from "../watch-types.ts"
 import { openBunSqliteDatabase } from "./bun-sqlite.ts"
 import { createInlineCodemodeSandbox } from "./codemode-runtime.ts"
 import {
@@ -53,6 +59,7 @@ import type {
   ThreadUsage,
   WriteReview,
 } from "./session.ts"
+import { spendLimitOf } from "./spend-limit.ts"
 
 const context = BACKGROUND_CONTEXT
 
@@ -579,10 +586,9 @@ export async function runDurableTurn(
       context,
     )
     const conversation = await harness.root(context)
-    const [existing, prior, auth, inspected] = await Promise.all([
+    const [existing, prior, inspected] = await Promise.all([
       storage.submissionByRequest(conversation.id, opts.requestId, context),
       runSnapshot(),
-      opts.modelRuntime.checkAuth(parseModelSpec(opts.modelSpec).provider),
       harness.inspect(context),
     ])
     if (inspected.tasks.length > 0) {
@@ -688,10 +694,18 @@ export async function runDurableTurn(
           : undefined
       const message =
         answer && AssistantEntry.is(answer) ? answer.model?.[0] : undefined
-      const usage = await threadUsage(harness, auth?.type === "api_key")
+      const usage = await threadUsage(harness)
       if (stopPromise) await stopPromise
       if (stopError !== undefined) throw stopError
       const completed = !stopping && !failure && message?.role === "assistant"
+      const finalState = completed ? await runSnapshot() : undefined
+      const watchIntents = finalState
+        ? extractWatchIntents(finalState.operations)
+        : []
+      const spendLimit =
+        receipt?.status === "unanswered" && typeof receipt.detail === "string"
+          ? spendLimitOf(receipt.detail)
+          : undefined
       return {
         // Only the exact answer entry is the reply, never a later assistant
         // entry in the conversation.
@@ -702,14 +716,18 @@ export async function runDurableTurn(
               .join("")
           : "",
         usage,
+        watchIntents,
         ...(failure
           ? { failure }
           : receipt?.status === "unanswered" && !stopping
             ? {
                 failure: {
                   kind: "unanswered" as const,
-                  message: receipt.reason,
+                  message: spendLimit
+                    ? `${receipt.reason}: ${spendLimit}`
+                    : receipt.reason,
                   toolNames: [],
+                  ...(spendLimit ? { spendLimit } : {}),
                 },
               }
             : {}),
@@ -727,6 +745,52 @@ export async function runDurableTurn(
 
 function errorResult(text: string): ToolExecutionResult {
   return { output: [{ type: "text", text }], isError: true }
+}
+
+/**
+ * Extracts validated `watch` and `unwatch` intents recorded in the Durable
+ * operation log so crash recovery reproduces the exact same watch actions.
+ */
+export function extractWatchIntents(
+  operations: Readonly<
+    Record<
+      string,
+      { name: string; callId: string; unsafe: boolean; result: string | null }
+    >
+  >,
+): WatchIntent[] {
+  const intents: WatchIntent[] = []
+  const ordered = Object.entries(operations).toSorted(
+    ([a], [b]) => Number(a) - Number(b),
+  )
+  for (const [, operation] of ordered) {
+    if (
+      (operation.name !== WATCH_TOOL && operation.name !== UNWATCH_TOOL) ||
+      operation.result === null
+    ) {
+      continue
+    }
+    const parsed: unknown = JSON.parse(operation.result)
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      Array.isArray(parsed)
+    ) {
+      continue
+    }
+    const result = parsed as { isError?: unknown; details?: unknown }
+    if (result.isError === true) continue
+    const details =
+      typeof result.details === "object" &&
+      result.details !== null &&
+      !Array.isArray(result.details)
+        ? (result.details as Record<string, unknown>)
+        : undefined
+    if (details !== undefined && isWatchIntent(details.watchIntent)) {
+      intents.push(details.watchIntent)
+    }
+  }
+  return intents
 }
 
 /**
@@ -810,10 +874,7 @@ function clip(text: string, chars: number): string {
  * ledger also covers compaction and failed attempts, which leave no
  * transcript entry.
  */
-async function threadUsage(
-  harness: Harness,
-  apiPricing: boolean,
-): Promise<ThreadUsage> {
+async function threadUsage(harness: Harness): Promise<ThreadUsage> {
   const models = Object.values((await harness.usage(context)).models)
   return {
     inputTokens: models.reduce(
@@ -821,8 +882,6 @@ async function threadUsage(
       0,
     ),
     outputTokens: models.reduce((sum, model) => sum + model.output, 0),
-    costUsd: apiPricing
-      ? models.reduce((sum, model) => sum + model.cost.total, 0)
-      : undefined,
+    costUsd: models.reduce((sum, model) => sum + model.cost.total, 0),
   }
 }

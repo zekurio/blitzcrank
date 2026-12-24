@@ -302,8 +302,12 @@ function showEffect(
  * status line is short and soon replaced, and chat tells the bot's own
  * messages apart by author, not by footer.
  */
-function messageContent(notice: Notice): string {
+export function messageContent(notice: Notice): string {
   if (notice.kind === "status") return fit(notice.text, MAX_CONTENT)
-  const footer = `\n\n-# ${notice.signature}`
+  const footerLines = [
+    ...(notice.watching !== undefined ? [`-# ${notice.watching.text}`] : []),
+    `-# ${notice.signature}`,
+  ]
+  const footer = `\n\n${footerLines.join("\n")}`
   return `${fit(notice.text, MAX_CONTENT - footer.length)}${footer}`
 }

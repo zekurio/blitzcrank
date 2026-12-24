@@ -65,20 +65,25 @@ test("BunSqliteDatabase supports transactions, rollback, undefined misses, and r
     await ro.all<{ k: string; v: string }>("SELECT k, v FROM kv"),
     [{ k: "a", v: "2" }],
   )
+  await assert.rejects(() => ro.run("DELETE FROM kv"))
   await ro.close()
 })
 
 test("JobStore enforces exclusive ownership, versioned schema reopen, and replay safety", async () => {
   const dir = await makeTempDir()
   const dbPath = path.join(dir, "jobs.sqlite")
-  const store = new JobStore(dbPath)
+  const store = await JobStore.open(dbPath)
   try {
     // Second process opening the same journal must fail immediately.
-    assert.throws(() => new JobStore(dbPath))
+    await assert.rejects(() => JobStore.open(dbPath))
 
-    const job = store.create({ hello: "world" }, "job-1")
+    const job = await Effect.runPromise(
+      store.create({ hello: "world" }, "job-1"),
+    )
     assert.equal(job.status, "queued")
-    assert.deepEqual(store.get("job-1")?.payload, { hello: "world" })
+    assert.deepEqual((await Effect.runPromise(store.get("job-1")))?.payload, {
+      hello: "world",
+    })
 
     // Replay-safe action writes result once and replays on subsequent calls.
     let safeCalls = 0
@@ -126,15 +131,29 @@ test("JobStore enforces exclusive ownership, versioned schema reopen, and replay
       UncertainActionError,
     )
   } finally {
-    store.close()
+    await Effect.runPromise(store.close())
   }
 
   // Reopen exercises the versioned fast-path.
-  const reopened = new JobStore(dbPath)
+  const reopened = await JobStore.open(dbPath)
   try {
-    assert.equal(reopened.pending().length, 1)
-    assert.equal(reopened.actions("job-1").length, 2)
+    assert.equal((await Effect.runPromise(reopened.pending())).length, 1)
+    assert.deepEqual(
+      (await Effect.runPromise(reopened.actions("job-1"))).sort((a, b) =>
+        a.key.localeCompare(b.key),
+      ),
+      [
+        { key: "safe-step", completed: true },
+        { key: "unsafe-step", completed: false },
+      ],
+    )
+    await assert.rejects(
+      Effect.runPromise(
+        reopened.actionEffect("job-1", "unsafe-step", Effect.succeed("ok")),
+      ),
+      UncertainActionError,
+    )
   } finally {
-    reopened.close()
+    await Effect.runPromise(reopened.close())
   }
 })

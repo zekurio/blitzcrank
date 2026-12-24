@@ -1,18 +1,13 @@
+import path from "node:path"
+
+import { loadKeyFiles } from "./api-keys.ts"
+
 export interface McpConfig {
   /** Streamable HTTP endpoint, e.g. http://127.0.0.1:8485/mcp. */
   url: string
   /** Bearer token the server checks on every request. */
   token: string
 }
-
-export type WebConfig =
-  | {
-      provider: "firecrawl"
-      apiKey: string
-      /** The hosted API unless the operator names another endpoint. */
-      url: string
-    }
-  | { provider: "none" }
 
 /**
  * The host's own settings. The Fluxer gateway reads its own in
@@ -40,13 +35,6 @@ export interface Config {
    */
   gateModel: string
   /**
-   * Explicit auth file holding API keys and OAuth credentials.
-   * Must be writable: OAuth tokens auto-refresh and are persisted back.
-   * Blitzcrank's own auth lives at `<dataDir>/auth.json`
-   * when unset; ambient pi state such as `~/.pi/agent/auth.json` is never read.
-   */
-  authPath: string | undefined
-  /**
    * Explicit pi models.json declaring custom providers. Only this path is
    * loaded; unset loads no models file rather than discovering one.
    */
@@ -57,8 +45,8 @@ export interface Config {
    * the deployment).
    */
   language: string
-  /** External web search/extract for runs. */
-  web: WebConfig
+  /** Allow the run model to search through its own provider. */
+  webSearch: boolean
   /** The MCP server every agent-facing service read and write goes through. */
   mcp: McpConfig
 }
@@ -121,47 +109,26 @@ function mcp(): McpConfig {
   return { url, token }
 }
 
-const FIRECRAWL_HOSTED_URL = "https://api.firecrawl.dev"
-
-/**
- * Web access is explicit opt-in: an unset provider means no external web
- * tools, even if a stray FIRECRAWL_API_KEY or FIRECRAWL_URL exists in the
- * environment (other tools use the same names, so their presence is not
- * consent). `buildFirecrawlTools` says why another endpoint is a risk.
- */
-function web(): WebConfig {
-  const provider = process.env.BLITZCRANK_WEB_PROVIDER ?? "none"
-  if (provider === "none") return { provider }
-  if (provider !== "firecrawl") {
-    throw new Error(
-      `BLITZCRANK_WEB_PROVIDER must be firecrawl or none, got "${provider}"`,
-    )
-  }
-  const apiKey = process.env.FIRECRAWL_API_KEY
-  if (!apiKey) {
-    throw new Error(
-      "BLITZCRANK_WEB_PROVIDER=firecrawl requires FIRECRAWL_API_KEY",
-    )
-  }
-  const url = process.env.FIRECRAWL_URL?.trim() || FIRECRAWL_HOSTED_URL
-  if (!URL.canParse(url) || !/^https?:$/.test(new URL(url).protocol)) {
-    throw new Error(`FIRECRAWL_URL must be an http(s) URL, got "${url}"`)
-  }
-  return { provider, apiKey, url }
+/** An API key alone never grants external search. */
+function webSearch(): boolean {
+  const value = process.env.BLITZCRANK_WEB_SEARCH ?? "false"
+  if (value === "true") return true
+  if (value === "false") return false
+  throw new Error("BLITZCRANK_WEB_SEARCH must be true or false")
 }
 
 export function loadConfig(): Config {
+  loadKeyFiles()
   return {
     port: number("BLITZCRANK_PORT", process.env.BLITZCRANK_PORT, 8484),
     maxParallelRuns: maxParallelRuns(),
-    dataDir: process.env.BLITZCRANK_DATA_DIR ?? "data",
+    dataDir: path.join(process.env.BLITZCRANK_DATA_DIR ?? "data", "0.0.1"),
     model: requiredModel("BLITZCRANK_MODEL"),
     helperModel: requiredModel("BLITZCRANK_HELPER_MODEL"),
     gateModel: requiredModel("BLITZCRANK_GATE_MODEL"),
-    authPath: process.env.BLITZCRANK_AUTH_PATH,
     modelsPath: process.env.BLITZCRANK_MODELS_PATH,
     language: process.env.BLITZCRANK_LANGUAGE ?? "German",
-    web: web(),
+    webSearch: webSearch(),
     mcp: mcp(),
   }
 }

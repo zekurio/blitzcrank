@@ -3,6 +3,7 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent"
 import { Data, Effect, Option } from "effect"
 
 import { parseModelSpec } from "./agent/durable-model.ts"
+import { requireApiKey } from "./model-runtime.ts"
 
 export class HelperError extends Data.TaggedError("HelperError")<{
   /** Why there is no text. Never the provider's message, which may echo input. */
@@ -52,11 +53,7 @@ export function resolveChatModel(
         : `Unknown model in ${variable}: ${spec}`,
     )
   }
-  if (!runtime.getProviderAuthStatus(parsed.provider).configured) {
-    throw new Error(
-      `${variable} ${spec} has no credentials; set the ${parsed.provider} API key or log in`,
-    )
-  }
+  requireApiKey(runtime, parsed.provider, spec, variable)
   const thinking =
     parsed.thinkingLevel === "off" ? {} : { reasoning: parsed.thinkingLevel }
   return { model, thinking }

@@ -39,77 +39,6 @@ const quickJsWasmPath = createRequire(codemodeEntry).resolve(
 const typeboxValuePath = Bun.resolveSync("typebox/value", srcDir)
 const providerScopePath = path.join(srcDir, "provider-scope.ts")
 
-const OAUTH_FLOWS: ReadonlyArray<{
-  loader: string
-  bundledKey: string
-  file: string
-  exportName: string
-  callWithArg?: boolean
-}> = [
-  {
-    loader: "loadAnthropicOAuth",
-    bundledKey: "anthropic",
-    file: "anthropic.js",
-    exportName: "anthropicOAuth",
-  },
-  {
-    loader: "loadOpenAICodexOAuth",
-    bundledKey: "openaiCodex",
-    file: "openai-codex.js",
-    exportName: "openaiCodexOAuth",
-  },
-  {
-    loader: "loadOpenAIChatGPTOAuth",
-    bundledKey: "openaiChatGPT",
-    file: "openai-chatgpt.js",
-    exportName: "openaiChatGPTOAuth",
-  },
-  {
-    loader: "loadGitHubCopilotOAuth",
-    bundledKey: "githubCopilot",
-    file: "github-copilot.js",
-    exportName: "githubCopilotOAuth",
-  },
-  {
-    loader: "loadGoogleAiUltraOAuth",
-    bundledKey: "googleAiUltra",
-    file: "google-ai-ultra.js",
-    exportName: "createGoogleAiUltraOAuth",
-    callWithArg: true,
-  },
-  {
-    loader: "loadOpenRouterOAuth",
-    bundledKey: "openrouter",
-    file: "openrouter.js",
-    exportName: "openRouterOAuth",
-  },
-  {
-    loader: "loadKimiCodingOAuth",
-    bundledKey: "kimiCoding",
-    file: "kimi-coding.js",
-    exportName: "kimiCodingOAuth",
-  },
-  {
-    loader: "loadMetaOAuth",
-    bundledKey: "meta",
-    file: "meta.js",
-    exportName: "metaOAuth",
-  },
-  {
-    loader: "loadXaiOAuth",
-    bundledKey: "xai",
-    file: "xai.js",
-    exportName: "xaiOAuth",
-  },
-  {
-    loader: "loadRadiusOAuth",
-    bundledKey: "radius",
-    file: "radius.js",
-    exportName: "createRadiusOAuth",
-    callWithArg: true,
-  },
-]
-
 interface BuiltinProviderSpec {
   id: string
   fnName: string
@@ -149,25 +78,26 @@ const generatedAtMs = manifestJson.generatedAt
   ? Date.parse(manifestJson.generatedAt)
   : Number.NaN
 
-function generateOAuthLoadShim(): string {
-  const lines = [
-    "let bundledLoaders;",
-    "export function registerBundledOAuthFlowLoaders(loaders) { bundledLoaders = loaders; }",
-  ]
-  for (const flow of OAUTH_FLOWS) {
-    const abs = path.join(piAiDistDir, "auth/oauth", flow.file)
-    const req = `require(${JSON.stringify(abs)})`
-    if (flow.callWithArg) {
-      lines.push(
-        `export const ${flow.loader} = async (arg) => bundledLoaders ? bundledLoaders.${flow.bundledKey}(arg) : ${req}.${flow.exportName}(arg);`,
-      )
-    } else {
-      lines.push(
-        `export const ${flow.loader} = async () => bundledLoaders ? bundledLoaders.${flow.bundledKey}() : ${req}.${flow.exportName};`,
-      )
-    }
-  }
-  return lines.join("\n")
+/**
+ * Keeps every OAuth flow out of the binary: the host takes API keys only.
+ * Providers still import these loaders, so each stays as one that throws.
+ */
+async function generateOAuthLoadShim(): Promise<string> {
+  const source = await readFile(
+    path.join(piAiDistDir, "auth/oauth/load.js"),
+    "utf8",
+  )
+  const loaders = [...source.matchAll(/^export const (\w+) =/gm)].map(
+    (match) => match[1]!,
+  )
+  if (loaders.length === 0) throw new Error("pi-ai exports no OAuth loaders")
+  return [
+    "export function registerBundledOAuthFlowLoaders() {}",
+    ...loaders.map(
+      (name) =>
+        `export const ${name} = async () => { throw new Error("blitzcrank takes API keys only"); };`,
+    ),
+  ].join("\n")
 }
 
 /**
@@ -398,8 +328,8 @@ const hostCompilePlugin: Bun.BunPlugin = {
       (args) => ({ path: piAiRequire.resolve(args.path) }),
     )
 
-    // Keep CLI subcommands (`server`, `run`, `auth`) inside lazy CJS `require()`
-    // factories so `--help` and `auth status` never evaluate Durable/Fluxer.
+    // Keep CLI subcommands (`server`, `run`) inside lazy CJS `require()`
+    // factories so `--help` never evaluates Durable/Fluxer.
     build.onLoad({ filter: /\/src\/cli\.ts$/ }, async (args) => {
       const source = await readFile(args.path, "utf8")
       const rewritten = source
@@ -410,10 +340,6 @@ const hostCompilePlugin: Bun.BunPlugin = {
         .replace(
           'const host = await import("./index.ts")',
           'const host = require("./index.ts")',
-        )
-        .replace(
-          'const auth = await import("./auth.ts")',
-          'const auth = require("./auth.ts")',
         )
       return { contents: rewritten, loader: "ts" }
     })
@@ -465,12 +391,10 @@ const hostCompilePlugin: Bun.BunPlugin = {
       },
     )
 
-    // Keep all 10 OAuth login flows behind lazy CJS `require()` factories so
-    // `auth login` works self-contained from `/$bunfs` with zero startup cost.
-    build.onLoad({ filter: /\/pi-ai\/dist\/auth\/oauth\/load\.js$/ }, () => ({
-      contents: generateOAuthLoadShim(),
-      loader: "js",
-    }))
+    build.onLoad(
+      { filter: /\/pi-ai\/dist\/auth\/oauth\/load\.js$/ },
+      async () => ({ contents: await generateOAuthLoadShim(), loader: "js" }),
+    )
 
     // Replace eager `compat.js`, `providers/all.js`, and `providers/openrouter.js`
     // with lazy CJS `require()` loaders scoped by `withProviderFilter`.
@@ -516,7 +440,7 @@ const hostCompilePlugin: Bun.BunPlugin = {
 }
 
 // Compile to a standalone native bytecode executable (`dist/blitzcrank`) with
-// every lazy module, provider, API, OAuth flow, SDK, and `quickjs.wasm` inside
+// every lazy module, provider, API, SDK, and `quickjs.wasm` inside
 // `/$bunfs`. Eliminates filesystem walks and `/nix/store` getdents64 on NixOS.
 const result = await Bun.build({
   entrypoints: [path.join(srcDir, "cli.ts")],

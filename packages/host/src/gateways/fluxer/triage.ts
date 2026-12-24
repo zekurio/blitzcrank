@@ -5,6 +5,8 @@ import type {
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent"
 import { Data, Effect, Option } from "effect"
 
+import { requireApiKey } from "../../model-runtime.ts"
+
 export class TriageError extends Data.TaggedError("TriageError")<{
   /** Why there is no verdict. Never the provider's message, which may echo input. */
   reason: "aborted" | "error" | "malformed" | "request" | "timeout"
@@ -62,11 +64,7 @@ export function createTriage(runtime: ModelRuntime, spec: string): Triage {
         : `Unknown classifier model: ${spec}`,
     )
   }
-  if (!runtime.getProviderAuthStatus(provider).configured) {
-    throw new Error(
-      `FLUXER_TRIAGE_MODEL ${spec} has no credentials; set the ${provider} API key or log in`,
-    )
-  }
+  requireApiKey(runtime, provider, spec, "FLUXER_TRIAGE_MODEL")
   const topic: ClassifierChoiceQuestion = {
     type: "choice",
     instructions: `A member posted this message in a Fluxer channel where people can ask a bot for help with their private media server. Members write casually, in any language, often in lowercase, with typos, and without tagging the bot or asking a direct question. Decide what the message is.`,

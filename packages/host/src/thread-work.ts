@@ -10,6 +10,7 @@ import {
 import { JobStore, type Job } from "./jobs.ts"
 import { errorKind, logEvent } from "./log.ts"
 import { ThreadQueue } from "./queue.ts"
+import type { WatchOutcome } from "./watch-types.ts"
 
 interface ThreadJob {
   event: Inbound
@@ -37,7 +38,7 @@ export class ThreadWork {
     return this.transitions.withPermit(
       Effect.gen({ self: this }, function* () {
         const admitted: Job<ThreadJob>[] = []
-        for (const job of this.unfinished()) {
+        for (const job of yield* this.unfinished()) {
           logEvent("run.recovering", {
             runId: job.id,
             thread: threadKey(job.payload.event.thread),
@@ -62,7 +63,7 @@ export class ThreadWork {
               "warn",
             )
           if (access === "denied" || unconfirmed) {
-            this.jobs.requestCancel(job.id)
+            yield* this.jobs.requestCancel(job.id)
             yield* this.recoverCancellation(job)
             continue
           }
@@ -71,7 +72,7 @@ export class ThreadWork {
         for (const job of admitted) {
           // A failed older cleanup still owns this thread's status message.
           // Leave later accepted work queued for a future recovery attempt.
-          if (!this.isCancelling(threadKey(job.payload.event.thread)))
+          if (!(yield* this.isCancelling(threadKey(job.payload.event.thread))))
             this.admit(job)
         }
       }),
@@ -86,13 +87,41 @@ export class ThreadWork {
         const key = threadKey(event.thread)
         if (this.queue.closed)
           return yield* Effect.fail(new Error("queue is closed"))
-        if (this.isCancelling(key)) {
+        if (yield* this.isCancelling(key)) {
           console.log(`[${key}] cancellation cleanup pending; event ignored`)
           return "cancelling"
         }
         const runsAhead = this.queue.ahead(key)
-        this.admit(this.jobs.create({ event, runsAhead }))
+        this.admit(yield* this.jobs.create({ event, runsAhead }))
         return "queued"
+      }),
+    )
+  }
+
+  /**
+   * Atomically marks a watch triggered and queues its wake-up run on the
+   * thread. Leaves the watch active if shutdown closed the queue or
+   * cancellation cleanup is pending.
+   */
+  enqueueWatchWakeEffect(
+    watchId: string,
+    outcome: WatchOutcome,
+    event: Inbound,
+  ): Effect.Effect<"triggered" | "skipped", unknown> {
+    return this.transitions.withPermit(
+      Effect.gen({ self: this }, function* () {
+        const key = threadKey(event.thread)
+        if (this.queue.closed || (yield* this.isCancelling(key)))
+          return "skipped"
+        const runsAhead = this.queue.ahead(key)
+        const job = yield* this.jobs.triggerWatchAndCreateJob<ThreadJob>(
+          watchId,
+          outcome,
+          { event, runsAhead },
+        )
+        if (job === undefined) return "skipped"
+        this.admit(job)
+        return "triggered"
       }),
     )
   }
@@ -110,7 +139,7 @@ export class ThreadWork {
   ): Effect.Effect<Job, unknown> {
     return Effect.gen({ self: this }, function* () {
       const key = threadKey(event.thread)
-      const left = this.unfinished().find(
+      const left = (yield* this.unfinished()).find(
         (job) => threadKey(job.payload.event.thread) === key,
       )
       if (left !== undefined)
@@ -119,12 +148,12 @@ export class ThreadWork {
             `${key} holds run ${left.id}, which an earlier process left unfinished and which may have left a write uncertain; use another thread`,
           ),
         )
-      const job = this.jobs.create<ThreadJob>({ event, runsAhead: 0 })
+      const job = yield* this.jobs.create<ThreadJob>({ event, runsAhead: 0 })
       yield* started(job.id)
       this.admit(job)
       this.queue.close()
       yield* this.queue.drainEffect()
-      const ended = this.jobs.get(job.id)
+      const ended = yield* this.jobs.get(job.id)
       if (ended === undefined)
         return yield* Effect.fail(new Error(`Run ${job.id} left the journal`))
       return ended
@@ -206,9 +235,10 @@ export class ThreadWork {
     const event = job.payload.event
     return Effect.gen({ self: this }, function* () {
       // Cancellation never resumes model work.
-      const status = yield* this.jobs
-        .actions(job.id)
-        .some((action) => action.key === "queue-notice")
+      const actions = yield* this.jobs.actions(job.id)
+      const status = yield* actions.some(
+        (action) => action.key === "queue-notice",
+      )
         ? this.jobs.actionEffect<Marker, Error>(
             job.id,
             "queue-notice",
@@ -216,11 +246,11 @@ export class ThreadWork {
           )
         : Effect.succeed<Marker>({ id: undefined })
       yield* this.runner.cancelEffect(event, status, job.id)
-      this.jobs.markCancelled(job.id)
+      yield* this.jobs.markCancelled(job.id)
     }).pipe(
       Effect.catchCause((cause) =>
-        Effect.sync(() => {
-          this.jobs.markFailed(job.id, Cause.squash(cause))
+        Effect.gen({ self: this }, function* () {
+          yield* this.jobs.markFailed(job.id, Cause.squash(cause))
           logEvent(
             "run.cancellation_review_required",
             {
@@ -235,19 +265,21 @@ export class ThreadWork {
     )
   }
 
-  private isCancelling(key: string): boolean {
-    return this.unfinished().some(
-      (job) =>
-        job.status === "cancelling" &&
-        threadKey(job.payload.event.thread) === key,
+  private isCancelling(key: string) {
+    return Effect.map(this.unfinished(), (pending) =>
+      pending.some(
+        (job) =>
+          job.status === "cancelling" &&
+          threadKey(job.payload.event.thread) === key,
+      ),
     )
   }
 
   /** Accepted jobs that have not ended, oldest first. */
-  private unfinished(): Job<ThreadJob>[] {
+  private unfinished() {
     // SAFETY: This host is the journal's only writer, and `enqueueEffect`
     // writes nothing but thread jobs. State from another version is not
     // supported.
-    return this.jobs.pending() as Job<ThreadJob>[]
+    return this.jobs.pending() as Effect.Effect<Job<ThreadJob>[]>
   }
 }

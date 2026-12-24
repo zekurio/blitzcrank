@@ -16,9 +16,17 @@ import { errorKind, logEvent } from "../log.ts"
 import { connectMcpEffect } from "../mcp/client.ts"
 import { isFileEffect } from "../storage.ts"
 import { buildRunTools, type SessionFileRef } from "../tools/index.ts"
-import { buildWebProvider } from "../web/index.ts"
+import { projectActiveWatches, type WatchBaseline } from "../watch-types.ts"
+import { captureWatchBaselinesEffect, FIRST_POLL_DELAY_MS } from "../watches.ts"
+import { buildWebTools } from "../web/index.ts"
 import { SdkError } from "./effect.ts"
-import { queuedMessage, stepMessage, workingMessage } from "./notices.ts"
+import {
+  queuedMessage,
+  spendLimitMessage,
+  stepMessage,
+  watchingFooter,
+  workingMessage,
+} from "./notices.ts"
 import { buildMessagePrompt, buildSystemPrompt } from "./prompt.ts"
 import {
   modelAnchor,
@@ -39,6 +47,7 @@ export class ThreadRunner {
     private readonly judge: WriteJudge,
     private readonly jobs: JobStore,
     private readonly threads: Threads,
+    private readonly onWatchesChanged?: () => void,
   ) {}
 
   get anchor(): string {
@@ -104,22 +113,28 @@ export class ThreadRunner {
         // The line then follows the run's tool calls. A recovered run may
         // have begun publishing, and its line may carry the reply already.
         const steps = yield* Queue.sliding<string>(1)
-        const replied = this.jobs
-          .actions(runId)
-          .some((action) => action.key === "publish-reply")
+        const replied = (yield* this.jobs.actions(runId)).some(
+          (action) => action.key === "publish-reply",
+        )
         const following = yield* (
           replied
             ? Effect.void
             : followStepsEffect(channel, status, steps, runId)
         ).pipe(Effect.forkScoped)
-        const web = buildWebProvider(this.config.web)
+        const model = resolveModel(this.modelRuntime, this.config.model)
+        const existingWatches = yield* this.jobs.activeWatches(key)
+        const watchChain = event.watch?.chain ?? 0
         const runTools = buildRunTools({
-          modelInput: resolveModel(this.modelRuntime, this.config.model).input,
+          modelInput: model.input,
           mcp,
           history: this.threads.sessionsDir(thread),
           sessionFileRef,
+          activeWatches: existingWatches,
+          watchChain,
         })
-        const tools = [...runTools.tools, ...web.tools]
+        const tools = this.config.webSearch
+          ? [...runTools.tools, ...buildWebTools(this.modelRuntime, model)]
+          : runTools.tools
         const toolNames = [
           ...new Set([
             ...tools.map((tool) => tool.name),
@@ -130,7 +145,9 @@ export class ThreadRunner {
         const prompt = yield* this.jobs.actionEffect(
           runId,
           "prompt",
-          Effect.sync(() => buildMessagePrompt(event, context, resuming)),
+          Effect.sync(() =>
+            buildMessagePrompt(event, context, resuming, existingWatches),
+          ),
           { replaySafe: true },
         )
         const turn = yield* runAgentTurnEffect({
@@ -139,7 +156,6 @@ export class ThreadRunner {
           systemPrompt: buildSystemPrompt({
             brief: channel.brief,
             language: this.config.language,
-            web: { search: web.searchTool, extract: web.extractTool },
             toolNames,
             hasCodemode: runTools.codemodeNamespaces.length > 0,
           }),
@@ -176,9 +192,22 @@ export class ThreadRunner {
               turn.failure?.kind ?? (turn.text.trim() ? "answered" : "empty"),
             threadInputTokens: turn.usage.inputTokens,
             threadOutputTokens: turn.usage.outputTokens,
+            spendLimit: turn.failure?.spendLimit,
           },
           turn.failure ? "error" : "info",
         )
+        // The run's one visible message, in place of a reply it will not
+        // write. The run still fails.
+        if (turn.failure?.spendLimit !== undefined)
+          yield* this.jobs.actionEffect(
+            runId,
+            "publish-reply",
+            publishEffect(channel, status, {
+              text: spendLimitMessage(this.config.language),
+              signature: this.anchor,
+              kind: "status",
+            }).pipe(Effect.as({ reply: null })),
+          )
         if (turn.failure)
           return yield* Effect.fail(
             new SdkError({
@@ -191,6 +220,31 @@ export class ThreadRunner {
         if (!reply) {
           logEvent("reply.empty", { runId, thread: key }, "warn")
         }
+        // Only arm new watches when the run actually replies; unwatch intents
+        // still apply even on an empty reply.
+        const effectiveIntents = reply
+          ? turn.watchIntents
+          : turn.watchIntents.filter((intent) => intent.op === "unwatch")
+        const newTargets = effectiveIntents.flatMap((intent) =>
+          intent.op === "watch" ? [intent.target] : [],
+        )
+        const baselines: Record<string, WatchBaseline> =
+          newTargets.length > 0
+            ? yield* this.jobs.actionEffect(
+                runId,
+                "watch-baselines",
+                captureWatchBaselinesEffect(mcp, newTargets, Date.now()),
+                { replaySafe: true },
+              )
+            : {}
+        const projectedTargets = projectActiveWatches(
+          existingWatches,
+          effectiveIntents,
+        )
+        const watchingText = watchingFooter(
+          this.config.language,
+          projectedTargets,
+        )
         // Once publication begins its outcome can be uncertain. Never retract
         // a marker that might now carry the reply after a crash.
         yield* this.jobs.actionEffect(
@@ -205,25 +259,56 @@ export class ThreadRunner {
                   signature: usageAnchor(this.config.model, turn.usage),
                   kind: "reply",
                   usage: turn.usage,
+                  ...(watchingText !== undefined
+                    ? {
+                        watching: {
+                          text: watchingText,
+                          targets: projectedTargets,
+                        },
+                      }
+                    : {}),
                 }
               : undefined,
           ).pipe(Effect.as({ reply: reply || null })),
         )
+        if (effectiveIntents.length > 0) {
+          yield* this.jobs.actionEffect(
+            runId,
+            "arm-watches",
+            Effect.gen({ self: this }, function* () {
+              const active = yield* this.jobs.applyWatches({
+                threadKey: key,
+                thread,
+                runId,
+                admin: event.admin,
+                source: event.source,
+                chain: watchChain,
+                now: Date.now(),
+                firstPollDelayMs: FIRST_POLL_DELAY_MS,
+                intents: effectiveIntents,
+                baselines,
+              })
+              this.onWatchesChanged?.()
+              return { active: active.length }
+            }),
+            { replaySafe: true },
+          )
+        }
       }).pipe(
         // Releases the MCP connection when the run exits.
         Effect.scoped,
         Effect.onExit(() =>
-          Effect.suspend(() => {
+          Effect.gen({ self: this }, function* () {
             // Once publication began, nothing may retract the status line;
             // skip journaling a no-op `retract-status` action.
             if (
-              this.jobs
-                .actions(runId)
-                .some((action) => action.key === "publish-reply")
+              (yield* this.jobs.actions(runId)).some(
+                (action) => action.key === "publish-reply",
+              )
             ) {
-              return Effect.void
+              return
             }
-            return this.jobs.actionEffect(
+            return yield* this.jobs.actionEffect(
               runId,
               "retract-status",
               this.retractStatusEffect(thread, status, runId),
@@ -257,7 +342,7 @@ export class ThreadRunner {
     return Effect.gen({ self: this }, function* () {
       const thread = event.thread
       const storageFile = this.threads.sessionFile(thread)
-      const actions = this.jobs.actions(requestId)
+      const actions = yield* this.jobs.actions(requestId)
       // The run may have replaced the queue notice's marker with its own. An
       // unrecorded working line fails here for review.
       if (actions.some((action) => action.key === "working-notice")) {
@@ -298,16 +383,20 @@ export class ThreadRunner {
   }
 
   retractStatusEffect(thread: ThreadRef, status: Marker, requestId: string) {
-    return Effect.suspend(() => {
+    return Effect.gen({ self: this }, function* () {
       // Consult durable intent, not a flag in this process: even initialization
       // can fail while recovering a job whose reply was already published.
       if (
-        this.jobs
-          .actions(requestId)
-          .some((action) => action.key === "publish-reply")
+        (yield* this.jobs.actions(requestId)).some(
+          (action) => action.key === "publish-reply",
+        )
       )
-        return Effect.void
-      return publishEffect(this.threads.channel(thread), status, undefined)
+        return
+      return yield* publishEffect(
+        this.threads.channel(thread),
+        status,
+        undefined,
+      )
     })
   }
 }

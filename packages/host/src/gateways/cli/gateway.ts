@@ -3,6 +3,7 @@ import { Effect } from "effect"
 import type { ReviewRule } from "../../agent/write-gate.ts"
 import type { Gateway, Inbound, Threads } from "../../gateway.ts"
 import { isFileEffect, storageIO } from "../../storage.ts"
+import type { WatchTarget } from "../../watch-types.ts"
 
 const NAME = "cli"
 
@@ -28,12 +29,13 @@ export type CliEvent =
   | { type: "step"; tool: string; write: boolean }
   | { type: "review"; tool: string; allowed: boolean; rule: ReviewRule }
   | { type: "reply"; text: string }
+  | { type: "watching"; text: string; targets: readonly WatchTarget[] }
   | {
       type: "usage"
       /** Totals over every run of the thread, not this run alone. */
       inputTokens: number
       outputTokens: number
-      costUsd: number | null
+      costUsd: number
     }
   | {
       type: "run.finished"
@@ -68,11 +70,18 @@ export function createCliGateway(): Gateway {
         Effect.sync(() => {
           if (notice.kind !== "reply") return
           writeEvent({ type: "reply", text: notice.text })
+          if (notice.watching !== undefined) {
+            writeEvent({
+              type: "watching",
+              text: notice.watching.text,
+              targets: notice.watching.targets,
+            })
+          }
           writeEvent({
             type: "usage",
             inputTokens: notice.usage.inputTokens,
             outputTokens: notice.usage.outputTokens,
-            costUsd: notice.usage.costUsd ?? null,
+            costUsd: notice.usage.costUsd,
           })
         }),
       onToolStep: (step) =>

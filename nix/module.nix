@@ -13,118 +13,7 @@ let
   # server runs on another machine.
   localMcp = lib.optional (config.services.blitzcrank-mcp.enable or false) "blitzcrank-mcp.service";
 
-  authEnvironment =
-    lib.mapAttrsToList (
-      name: value: "--setenv=${name}=${toString value}"
-    ) config.systemd.services.blitzcrank.environment
-    ++ lib.optional (cfg.environmentFile != null) "--property=EnvironmentFile=${cfg.environmentFile}";
-
-  # Seeds {option}`authFile` from a read-only secret (sops, agenix, ...) that
-  # systemd exposes as a credential. The live file must stay writable — pi
-  # refreshes OAuth tokens in place — so the secret is copied, not linked, and
-  # only when its content differs from the last seeded content (recorded next
-  # to it). Rebuilds therefore never clobber refreshed tokens, while rotating
-  # the secret does take effect on the next start.
-  seedAuthFile = pkgs.writeShellScript "blitzcrank-seed-auth" ''
-    set -eu
-    seed="$CREDENTIALS_DIRECTORY/auth-seed"
-    stamp="${cfg.authFile}.seed-sha256"
-    sum="$(${pkgs.coreutils}/bin/sha256sum "$seed" | ${pkgs.coreutils}/bin/cut -d' ' -f1)"
-    if [ -s "${cfg.authFile}" ] && [ "$(${pkgs.coreutils}/bin/cat "$stamp" 2>/dev/null || true)" = "$sum" ]; then
-      exit 0
-    fi
-    ${pkgs.coreutils}/bin/install -m 600 "$seed" "${cfg.authFile}"
-    printf '%s\n' "$sum" > "$stamp"
-  '';
-
-  cli = pkgs.writeShellApplication {
-    name = "blitzcrank";
-    runtimeInputs = [
-      pkgs.coreutils
-      pkgs.systemd
-      pkgs.util-linux
-    ];
-    text = ''
-      # Keep one CLI. Only auth needs access to the service-owned state.
-      if [ "''${1:-}" != auth ] || [ "$#" -lt 2 ]; then
-        exec ${lib.getExe cfg.package} "$@"
-      fi
-      case "''${2:-}" in
-        -h | --help | help) exec ${lib.getExe cfg.package} "$@" ;;
-      esac
-
-      if [ "$(id -u)" -ne 0 ]; then
-        echo "service authentication must be run as root (try sudo blitzcrank auth)" >&2
-        exit 1
-      fi
-      if [ ! -t 0 ] || [ ! -t 1 ]; then
-        echo "service authentication requires an interactive terminal" >&2
-        exit 1
-      fi
-
-      exec 9>/run/blitzcrank-auth.lock
-      if ! flock --nonblock 9; then
-        echo "another blitzcrank auth command is already running" >&2
-        exit 1
-      fi
-
-      # Recover a transient unit left behind if the previous helper was killed.
-      systemctl stop blitzcrank-auth.service >/dev/null 2>&1 || true
-
-      restore_stamp=/run/blitzcrank-auth.restore
-      restore_service=0
-      if [ -e "$restore_stamp" ]; then
-        restore_service=1
-      fi
-      case "$(systemctl is-active blitzcrank.service || true)" in
-        active | activating | reloading) restore_service=1 ;;
-      esac
-      if [ "$restore_service" -eq 1 ]; then
-        # Preserve restoration intent across SIGKILL, which cannot be trapped.
-        : > "$restore_stamp"
-      fi
-
-      cleanup() {
-        status=$?
-        trap - EXIT HUP INT TERM
-        systemctl stop blitzcrank-auth.service >/dev/null 2>&1 || true
-        if [ "$restore_service" -eq 1 ]; then
-          if systemctl start blitzcrank.service; then
-            rm -f "$restore_stamp"
-          else
-            echo "failed to restart blitzcrank.service" >&2
-            status=1
-          fi
-        fi
-        exit "$status"
-      }
-      trap cleanup EXIT
-      trap 'exit 129' HUP
-      trap 'exit 130' INT
-      trap 'exit 143' TERM
-
-      # Stop even an activating unit so the login cannot race token refreshes.
-      systemctl stop blitzcrank.service
-
-      systemd-run \
-        --unit=blitzcrank-auth.service \
-        --description="Blitzcrank provider authentication" \
-        --service-type=exec \
-        --property=Conflicts=blitzcrank.service \
-        --property=DynamicUser=yes \
-        --property=User=blitzcrank \
-        --property=StateDirectory=blitzcrank \
-        --property=NoNewPrivileges=yes \
-        --property=ProtectSystem=strict \
-        --property=PrivateTmp=yes \
-        ${lib.escapeShellArgs authEnvironment} \
-        --working-directory=${stateDir} \
-        --pty \
-        --wait \
-        --collect \
-        ${lib.getExe cfg.package} "$@"
-    '';
-  };
+  isKeyName = name: builtins.match "[A-Z0-9_]+_API_KEY" name != null;
 in
 {
   options.services.blitzcrank = {
@@ -147,10 +36,8 @@ in
       description = ''
         Required model for runs as provider/model with an optional thinking suffix.
         There is no built-in model choice.
-        API-key providers (anthropic, openai, ...) authenticate via environment
-        variables from {option}`environmentFile`. OAuth providers
-        (openai, ...) authenticate via the auth file, see
-        {option}`authFile`.
+        Its provider authenticates with an API key from
+        {option}`apiKeyFiles` or {option}`environmentFile`.
       '';
     };
 
@@ -183,49 +70,21 @@ in
       description = "Fallback language for replies when no message of the reporter's shows one, and the language of the host's own notices.";
     };
 
-    webProvider = lib.mkOption {
-      type = lib.types.enum [
-        "none"
-        "firecrawl"
-      ];
-      default = "none";
-      description = ''
-        External web provider for runs.
-        "firecrawl" grants the read-only web_search and web_extract tools
-        through Firecrawl's hosted API and needs FIRECRAWL_API_KEY in
-        {option}`environmentFile`. FIRECRAWL_URL there can name another
-        endpoint; docs/tools.md explains the risk. "none" grants no external
-        web tools.
-      '';
-    };
+    webSearch = lib.mkEnableOption "web search through the run model's provider";
 
-    authFile = lib.mkOption {
-      type = lib.types.str;
-      default = "${stateDir}/auth.json";
+    apiKeyFiles = lib.mkOption {
+      type = lib.types.attrsOf lib.types.externalPath;
+      default = { };
+      example = {
+        OPENAI_API_KEY = "/run/secrets/openai_api_key";
+      };
       description = ''
-        Writable auth.json with provider credentials. Required for OAuth providers
-        such as openai with ChatGPT subscription auth. Bootstrap interactively
-        with {command}`sudo blitzcrank auth login openai`, or declaratively via
-        {option}`authSeedFile`. It must stay writable because OAuth tokens
-        auto-refresh and are persisted back. The auth helper also stores a
-        stable installation UUID at {option}`authFile` + ".device-id".
-      '';
-    };
-
-    authSeedFile = lib.mkOption {
-      type = lib.types.nullOr lib.types.path;
-      default = null;
-      example = "/run/secrets/pi_auth_json";
-      description = ''
-        Secret holding a bootstrap copy of the pi auth.json (a sops-nix or
-        agenix secret path). It is loaded as a systemd credential and copied
-        to {option}`authFile` on start when that file is missing or when the
-        secret's content changed since the last copy; refreshed OAuth tokens
-        written by pi are never overwritten by a rebuild.
-
-        Note that the copy is a bootstrap seed, not a live mirror: rotating
-        refresh tokens mean the encrypted value goes stale after first use, so
-        it restores a host once and then diverges.
+        Files that each hold one API key, by the environment variable the key
+        would otherwise come from. The name must end in _API_KEY. systemd
+        reads the files as root and passes them on as credentials, so they
+        need no access for the service user. A key set here must not be in
+        {option}`environmentFile` as well. A changed file takes effect when
+        the service restarts.
       '';
     };
 
@@ -238,8 +97,8 @@ in
         FLUXER_BOT_TOKEN (required),
         BLITZCRANK_MCP_TOKEN (required; must be the same token as in
         the MCP server's environment file),
-        FIRECRAWL_API_KEY when {option}`webProvider` is "firecrawl", and
-        provider API keys such as ANTHROPIC_API_KEY when not using OAuth.
+        and every API key that {option}`apiKeyFiles` does not name, such as
+        OPENAI_API_KEY.
 
         Silo, Sonarr, Radarr, SABnzbd, and Prowlarr credentials do not belong here:
         only the MCP server holds them.
@@ -261,7 +120,7 @@ in
         FLUXER_ALLOWED_USERS, FLUXER_ALLOWED_ROLES, FLUXER_ADMIN_USERS, or
         FLUXER_ADMIN_ROLES, and FLUXER_TRIAGE_MODEL are required, and the
         service stops at startup without them. The triage provider's API key
-        goes in {option}`environmentFile` or the auth file.
+        goes in {option}`apiKeyFiles` or {option}`environmentFile`.
       '';
     };
 
@@ -278,12 +137,12 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    environment.systemPackages = [ cli ];
+    environment.systemPackages = [ cfg.package ];
 
     assertions = [
       {
-        assertion = cfg.authSeedFile == null || lib.hasPrefix "${stateDir}/" cfg.authFile;
-        message = "services.blitzcrank.authSeedFile requires authFile to live under ${stateDir}, the only path the sandboxed service can write.";
+        assertion = lib.all isKeyName (lib.attrNames cfg.apiKeyFiles);
+        message = "services.blitzcrank.apiKeyFiles names must be environment variables that end in _API_KEY.";
       }
     ];
 
@@ -305,10 +164,11 @@ in
         BLITZCRANK_GATE_MODEL = cfg.gateModel;
         BLITZCRANK_LANGUAGE = cfg.language;
         BLITZCRANK_DATA_DIR = stateDir;
-        BLITZCRANK_AUTH_PATH = cfg.authFile;
-        BLITZCRANK_WEB_PROVIDER = cfg.webProvider;
+        BLITZCRANK_WEB_SEARCH = lib.boolToString cfg.webSearch;
         BLITZCRANK_MCP_URL = cfg.mcpUrl;
       }
+      # The host reads <NAME>_API_KEY_FILE; %d is the credentials directory.
+      // lib.mapAttrs' (name: _: lib.nameValuePair "${name}_FILE" "%d/${name}") cfg.apiKeyFiles
       // cfg.settings;
 
       serviceConfig = {
@@ -335,9 +195,8 @@ in
       // lib.optionalAttrs (cfg.environmentFile != null) {
         EnvironmentFile = cfg.environmentFile;
       }
-      // lib.optionalAttrs (cfg.authSeedFile != null) {
-        LoadCredential = [ "auth-seed:${cfg.authSeedFile}" ];
-        ExecStartPre = seedAuthFile;
+      // lib.optionalAttrs (cfg.apiKeyFiles != { }) {
+        LoadCredential = lib.mapAttrsToList (name: file: "${name}:${file}") cfg.apiKeyFiles;
       };
     };
   };

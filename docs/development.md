@@ -28,26 +28,22 @@ The host:
 nix develop
 cd packages/host
 cp .env.example .env
-# Fill in the three models, the FLUXER_* settings, the same
-# BLITZCRANK_MCP_TOKEN, and BLITZCRANK_MCP_URL=http://127.0.0.1:8485/mcp.
-bun --env-file=.env src/cli.ts auth login openai  # OAuth only
+# Fill in the three models, their providers' API keys, the FLUXER_* settings,
+# the same BLITZCRANK_MCP_TOKEN, and
+# BLITZCRANK_MCP_URL=http://127.0.0.1:8485/mcp.
 bun --watch --env-file=.env src/cli.ts
 ```
 
 `blitzcrank run` needs no `FLUXER_*` settings. To try a message without a
 Fluxer bot, see [Run one message from a terminal](run.md).
 
-Auth commands and the host must use the same data directory and auth path,
-or the host won't find the credentials.
-
 ## Root scripts
 
 With direnv, `direnv allow` activates the flake dev shell when you `cd` into the
 repository. Nothing loads `.env` for you.
 
-The root scripts `pnpm dev`, `pnpm dev:mcp`, `pnpm start`, `pnpm start:mcp`,
-and `pnpm auth` use whatever environment you exported. With that in place,
-`pnpm auth login openai` signs in.
+The root scripts `pnpm dev`, `pnpm dev:mcp`, `pnpm start`, and
+`pnpm start:mcp` use whatever environment you exported.
 
 For standalone compiled binaries, run `pnpm build` at the root, then execute
 `./dist/blitzcrank` in `packages/host` and `./dist/blitzcrank-mcp` in

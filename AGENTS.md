@@ -24,6 +24,9 @@ is the whole interface between them.
 - Config is env-only. Document host and gateway knobs in
   `packages/host/.env.example` and server knobs in `packages/mcp/README.md`.
   Never add a built-in model fallback.
+- Model providers take API keys only, from the environment or the file a
+  `<NAME>_API_KEY_FILE` variable names. Never add an OAuth or subscription
+  login.
 - The `@earendil-works/*` packages are pinned exact. Before a bump, check the
   installed SDK API, recovery, and compaction behavior.
 - For Nix changes, run `nix flake check`. Flakes only see git-tracked files.
@@ -35,7 +38,10 @@ Do not weaken these without operator sign-off. Call out any change to
 the runner's tool allowlist, or which server tools a run gets.
 
 - A thread never has two runs at once, and nothing a run writes is keyed wider
-  than its thread. Every run answers a gateway event. Nothing runs on a timer.
+  than its thread. Every run answers either a gateway event or a
+  state-triggered watch registered by an earlier run on that thread. Watches
+  poll read-only MCP tools with a hard TTL and consecutive wake-chain cap,
+  never blind timers.
 - Tool replay defaults to unsafe. Declare `replay: "safe"` only when repeating
   the call cannot duplicate a write or a post. A server tool is safe only when
   it sets `readOnlyHint`. Recovery fails closed on a changed tool policy or an
@@ -43,17 +49,21 @@ the runner's tool allowlist, or which server tools a run gets.
 - The reply is the run's final message, read from that submission's answer ID,
   never from the last assistant entry in history. The host posts it, and no
   other model output reaches a thread, except the name the helper model gives
-  a chat thread when it opens. One run shows at most one message, and
-  neither the agent nor the host closes a thread.
+  a chat thread when it opens. One run shows at most one message (with
+  host-written model and active-watch footers), and neither the agent nor the
+  host closes a thread.
 - Only `packages/host/src/index.ts` imports from a gateway. The runner reaches
   a thread through its `Channel`, and only `Channel.brief` describes a gateway
   to the model. Skills describe services, never a gateway.
 - A gateway checks the sender before admission and before any model sees the
-  message, and again when recovery resumes it. The check fails closed when the
-  gateway's platform is unreachable and has no opt-out.
+  message, when a watch wakes the thread, and again when recovery resumes it.
+  The check fails closed when the gateway's platform is unreachable and has no
+  opt-out.
 - Admin status comes only from a gateway's own check of a message's sender,
-  never from model input. It covers that message alone. Recovery resumes an
-  admin's run only when the check finds an admin again.
+  never from model input. It covers that message alone, and any watch armed by
+  that turn carries admin status onto its wake-up only when the gateway check
+  finds the original sender an admin again. Recovery resumes an admin's run
+  only when the check finds an admin again.
 - The host holds no media mounts and no service credential beyond what a
   gateway needs to reach its own platform. Never enable `bash`, `edit`, or
   `write` in the runner.

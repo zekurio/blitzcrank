@@ -20,7 +20,7 @@ assert builtins.elem component [
 ];
 stdenv.mkDerivation (finalAttrs: {
   inherit pname;
-  version = "0.1.0";
+  version = "0.0.1";
 
   src = lib.cleanSource ../.;
 
@@ -37,7 +37,7 @@ stdenv.mkDerivation (finalAttrs: {
     inherit (finalAttrs) version src;
     inherit pnpm;
     fetcherVersion = 4;
-    hash = "sha256-OW1MqnM5IPStT0woLjM4vGEi2bzAAlZY6LB0k+fHJVE=";
+    hash = "sha256-ukF7CPUmXuPaBBLC2B9lcHQdTZ4jDHAr2rOqWa0xxrY=";
   };
 
   # Bun standalone executables append their embedded bytecode bundle to the

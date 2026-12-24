@@ -1,12 +1,11 @@
 {
   "name": "blitzcrank-workspace",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "private": true,
   "description": "Agentic chat helper for the Silo/Arr homelab stack, built on Pi Durable",
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "auth": "pnpm --filter blitzcrank auth",
     "build": "pnpm -r build",
     "dev": "pnpm --filter blitzcrank dev",
     "dev:mcp": "pnpm --filter @blitzcrank/mcp dev",

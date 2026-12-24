@@ -50,6 +50,7 @@ export type JsonRequestError =
   | HttpTimeoutError
 
 export interface JsonRequestOptions {
+  redirect?: RequestInit["redirect"]
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | undefined
   headers?: Headers | Record<string, string> | undefined
   query?: Record<string, string | number | boolean | undefined> | undefined
@@ -100,6 +101,7 @@ export function jsonRequestEffect<T = JsonValue>(
           headers.set("content-type", "application/json")
         }
         const request: RequestInit = { method: opts.method ?? "GET", headers }
+        if (opts.redirect) request.redirect = opts.redirect
         if (opts.body !== undefined) request.body = JSON.stringify(opts.body)
         return { url, request }
       },

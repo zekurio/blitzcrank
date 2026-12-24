@@ -1,4 +1,3 @@
-import { Database } from "bun:sqlite"
 import { afterEach, test } from "bun:test"
 import assert from "node:assert/strict"
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
@@ -17,13 +16,24 @@ import {
   UserEntry,
   type ToolExecutionApi,
 } from "@earendil-works/pi-durable"
+import { SQL } from "bun"
 
 import { parseModelSpec, resolveModel } from "../src/agent/durable-model.ts"
-import { openDurableStorage } from "../src/agent/durable.ts"
-import { createHostModelRuntime, modelRuntimeOptions } from "../src/auth.ts"
+import {
+  durablePolicyFingerprint,
+  openDurableStorage,
+} from "../src/agent/durable.ts"
+import { buildSystemPrompt } from "../src/agent/prompt.ts"
+import { loadKeyFiles } from "../src/api-keys.ts"
+import { loadConfig } from "../src/config.ts"
 import { createTriage } from "../src/gateways/fluxer/triage.ts"
 import { resolveChatModel } from "../src/helper.ts"
+import {
+  createHostModelRuntime,
+  modelRuntimeOptions,
+} from "../src/model-runtime.ts"
 import { buildHistoryTool } from "../src/tools/history.ts"
+import { buildWebTools } from "../src/web/index.ts"
 
 const HOST_PACKAGE_JSON = fileURLToPath(
   new URL("../package.json", import.meta.url),
@@ -134,18 +144,16 @@ test("parseModelSpec parses thinking suffixes and rejects malformed specs", () =
 })
 
 test("modelRuntimeOptions enforces offline reproducible catalog defaults", async () => {
-  const dir = await makeTempDir()
-  const options = modelRuntimeOptions({ dataDir: dir })
-  assert.equal(options.authPath, path.join(dir, "auth.json"))
+  const options = modelRuntimeOptions({})
+  assert.deepEqual(await options.credentials.list(), [])
   assert.equal(options.modelsPath, null)
   assert.equal(options.allowModelNetwork, false)
   assert.ok(options.modelsStore instanceof InMemoryModelsStore)
 })
 
 test("built-in catalog supports openai/gpt-6.3-astra:medium with no duplicate models", async () => {
-  const dir = await makeTempDir()
   withEnv({ OPENAI_API_KEY: "sk-test-offline" })
-  const runtime = await createHostModelRuntime({ dataDir: dir })
+  const runtime = await createHostModelRuntime({})
   assertNoDuplicateModels(runtime)
 
   const astra = resolveModel(runtime, "openai/gpt-6.3-astra:medium")
@@ -176,12 +184,11 @@ test("built-in catalog supports openai/gpt-6.3-astra:medium with no duplicate mo
 })
 
 test("chat and classifier resolution stay distinct including Luna Decisions", async () => {
-  const dir = await makeTempDir()
   withEnv({
     OPENAI_API_KEY: "sk-test-offline",
     OPENCODE_API_KEY: "oc-test-offline",
   })
-  const runtime = await createHostModelRuntime({ dataDir: dir })
+  const runtime = await createHostModelRuntime({})
 
   const lunaChat = resolveChatModel(
     runtime,
@@ -242,10 +249,85 @@ test("chat and classifier resolution stay distinct including Luna Decisions", as
   )
 })
 
-test("startup resolution rejects missing provider credentials", async () => {
+test("startup resolution refuses logins and subscription-only providers", async () => {
+  const refused = async (
+    env: Readonly<Record<string, string | undefined>>,
+    spec: string,
+    message: RegExp,
+  ) => {
+    withEnv({
+      ANTHROPIC_API_KEY: undefined,
+      ANTHROPIC_AUTH_TOKEN: undefined,
+      ANTHROPIC_OAUTH_TOKEN: undefined,
+      COPILOT_GITHUB_TOKEN: undefined,
+      ...env,
+    })
+    const runtime = await createHostModelRuntime({})
+    const model = runtime.getModels(spec)[0]
+    assert.ok(model)
+    assert.throws(
+      () =>
+        resolveChatModel(runtime, `${spec}/${model.id}`, "BLITZCRANK_MODEL"),
+      message,
+    )
+  }
+  const key = { ANTHROPIC_API_KEY: "sk-test-offline" }
+  await refused(
+    { ...key, ANTHROPIC_OAUTH_TOKEN: "login-test" },
+    "anthropic",
+    /ANTHROPIC_OAUTH_TOKEN, which is a login/,
+  )
+  await refused(
+    { ...key, ANTHROPIC_AUTH_TOKEN: "login-test" },
+    "anthropic",
+    /ANTHROPIC_AUTH_TOKEN, which is a login/,
+  )
+  await refused(
+    { COPILOT_GITHUB_TOKEN: "login-test" },
+    "github-copilot",
+    /COPILOT_GITHUB_TOKEN, which is a login/,
+  )
+  await refused(
+    { OPENAI_API_KEY: "sk-test-offline" },
+    "openai-codex",
+    /has no credentials/,
+  )
+})
+
+test("an API key can come from a file", async () => {
   const dir = await makeTempDir()
+  const file = path.join(dir, "key")
+  await writeFile(file, "sk-from-file\n")
+
+  const env: NodeJS.ProcessEnv = { OPENAI_API_KEY_FILE: file }
+  loadKeyFiles(env)
+  assert.equal(env.OPENAI_API_KEY, "sk-from-file")
+
+  assert.throws(
+    () => loadKeyFiles({ OPENAI_API_KEY: "sk-env", OPENAI_API_KEY_FILE: file }),
+    /OPENAI_API_KEY and OPENAI_API_KEY_FILE are both set/,
+  )
+  assert.throws(
+    () => loadKeyFiles({ OPENAI_API_KEY_FILE: path.join(dir, "missing") }),
+    /ENOENT/,
+  )
+  await writeFile(file, "OPENAI_API_KEY=sk-a\nOTHER_API_KEY=sk-b\n")
+  assert.throws(
+    () => loadKeyFiles({ OPENAI_API_KEY_FILE: file }),
+    (error: Error) =>
+      /must name a file that holds one API key/.test(error.message) &&
+      !error.message.includes("sk-"),
+  )
+  await writeFile(file, "\n")
+  assert.throws(
+    () => loadKeyFiles({ OPENAI_API_KEY_FILE: file }),
+    /must name a file that holds one API key/,
+  )
+})
+
+test("startup resolution rejects missing provider credentials", async () => {
   withEnv({ OPENAI_API_KEY: undefined, OPENCODE_API_KEY: undefined })
-  const runtime = await createHostModelRuntime({ dataDir: dir })
+  const runtime = await createHostModelRuntime({})
 
   assert.throws(
     () =>
@@ -263,7 +345,6 @@ test("startup resolution rejects missing provider credentials", async () => {
 })
 
 test("custom BLITZCRANK_MODELS_PATH preserves built-in chat, Luna Decisions, and avoids duplicates", async () => {
-  const dir = await makeTempDir()
   // Simulate a read-only Nix store config path.
   const modelsPath = await makeReadOnlyModelsFile(
     JSON.stringify({
@@ -302,7 +383,7 @@ test("custom BLITZCRANK_MODELS_PATH preserves built-in chat, Luna Decisions, and
     }),
   )
   withEnv({ OPENAI_API_KEY: "sk-test-offline" })
-  const runtime = await createHostModelRuntime({ dataDir: dir, modelsPath })
+  const runtime = await createHostModelRuntime({ modelsPath })
   assertNoDuplicateModels(runtime)
 
   const astra = resolveChatModel(
@@ -351,7 +432,7 @@ test("createHostModelRuntime fails fast on malformed BLITZCRANK_MODELS_PATH", as
   const modelsPath = path.join(dir, "broken-models.json")
   await writeFile(modelsPath, "{ not valid json")
   await assert.rejects(
-    () => createHostModelRuntime({ dataDir: dir, modelsPath }),
+    () => createHostModelRuntime({ modelsPath }),
     /Invalid model configuration/,
   )
 })
@@ -360,7 +441,7 @@ test("thread_history_search reads Durable SQLite schema v3 transcripts", async (
   const dir = await makeTempDir()
   const sessionsDir = path.join(dir, "sessions")
   const sessionFile = path.join(sessionsDir, "thread-v3.sqlite")
-  const runtime = await createHostModelRuntime({ dataDir: dir })
+  const runtime = await createHostModelRuntime({})
   const storage = await openDurableStorage(sessionFile)
   const harness = await Harness.open(
     storage,
@@ -413,13 +494,15 @@ test("thread_history_search reads Durable SQLite schema v3 transcripts", async (
   }, BACKGROUND_CONTEXT)
   await harness.close(BACKGROUND_CONTEXT)
 
-  const db = new Database(sessionFile, { readonly: true })
-  const schema = db
-    .query<{ version: number }, []>(
-      "SELECT version FROM durable_schema WHERE singleton = 1",
-    )
-    .get()
-  db.close()
+  const db = new SQL({
+    adapter: "sqlite",
+    filename: sessionFile,
+    readonly: true,
+  })
+  const [schema] = await db<
+    { version: number }[]
+  >`SELECT version FROM durable_schema WHERE singleton = 1`
+  await db.close()
   assert.equal(schema?.version, 3)
 
   const tool = buildHistoryTool(sessionsDir, { current: undefined })
@@ -440,4 +523,246 @@ test("thread_history_search reads Durable SQLite schema v3 transcripts", async (
   assert.equal(payload.skipped, 0)
   assert.equal(payload.results.length, 1)
   assert.match(payload.results[0]!.snippet, /Crystal Lake/i)
+})
+
+test("web search requires explicit consent and a matching native API", async () => {
+  withEnv({
+    BLITZCRANK_MODEL: "openai/gpt-6.2-sol",
+    BLITZCRANK_HELPER_MODEL: "openai/gpt-6-luna",
+    BLITZCRANK_GATE_MODEL: "openai/gpt-6.1-terra",
+    BLITZCRANK_MCP_URL: "http://localhost/mcp",
+    BLITZCRANK_MCP_TOKEN: "test",
+    BLITZCRANK_WEB_SEARCH: undefined,
+    OPENAI_API_KEY: "sk-test-offline",
+  })
+  assert.equal(loadConfig().webSearch, false)
+  process.env.BLITZCRANK_WEB_SEARCH = "true"
+  assert.equal(loadConfig().webSearch, true)
+  process.env.BLITZCRANK_WEB_SEARCH = "maybe"
+  assert.throws(loadConfig, /BLITZCRANK_WEB_SEARCH/)
+  const runtime = await createHostModelRuntime({})
+  const model = resolveModel(runtime, "openai/gpt-6.2-sol")
+  assert.deepEqual(buildWebTools(runtime, { ...model, provider: "custom" }), [])
+  assert.deepEqual(
+    buildWebTools(runtime, { ...model, api: "openai-completions" }),
+    [],
+  )
+  assert.deepEqual(
+    buildWebTools(runtime, resolveModel(runtime, "google/gemma-4-31b-it")),
+    [],
+  )
+  const prompt = (toolNames: string[]) =>
+    buildSystemPrompt({
+      brief: "",
+      language: "English",
+      hasCodemode: true,
+      toolNames,
+    })
+  assert.doesNotMatch(prompt([]), /web_search/)
+  assert.match(prompt(["web_search"]), /web_search/)
+  const policy = {
+    modelSpec: "openai/gpt-6.2-sol",
+    systemPrompt: "",
+    prompt: "",
+  }
+  assert.notEqual(
+    durablePolicyFingerprint(policy, []),
+    durablePolicyFingerprint(policy, buildWebTools(runtime, model)),
+  )
+})
+
+const query = "Colony German Blu-ray release date"
+const key = "test-search-credential"
+const summary = "German Blu-ray TBA."
+const source = { url: "https://example.org/colony", title: "Colony" }
+function citedMessage(text: string, url = source.url) {
+  return {
+    type: "message",
+    content: [
+      {
+        type: "output_text",
+        text,
+        annotations: [{ type: "url_citation", title: source.title, url }],
+      },
+    ],
+  }
+}
+const message = citedMessage(summary)
+const searchCall = { type: "web_search_call", status: "completed" }
+
+async function searchFixture(spec: string, responses: Response[]) {
+  const requests: {
+    path: string
+    headers: Headers
+    body: Record<string, unknown>
+  }[] = []
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      requests.push({
+        path: new URL(request.url).pathname,
+        headers: request.headers,
+        body: (await request.json()) as Record<string, unknown>,
+      })
+      return responses.shift() ?? new Response(null, { status: 500 })
+    },
+  })
+  cleanups.push(() => server.stop(true))
+  const provider = parseModelSpec(spec).provider
+  const modelsPath = await makeReadOnlyModelsFile(
+    JSON.stringify({
+      providers: {
+        [provider]: { apiKey: key, baseUrl: server.url.origin + "/proxy" },
+      },
+    }),
+  )
+  const runtime = await createHostModelRuntime({ modelsPath })
+  const tools = buildWebTools(runtime, resolveModel(runtime, spec))
+  assert.deepEqual(
+    tools.map((t) => t.name),
+    ["web_search"],
+  )
+  const tool = tools[0]!
+  assert.equal(tool.replay, "safe")
+  assert.deepEqual(tool.callers, ["model"])
+  const lookup = async () => {
+    const result = await tool.execute(
+      { query },
+      {} as ToolExecutionApi,
+      BACKGROUND_CONTEXT,
+    )
+    assert.equal(result.kind, undefined)
+    const part = result.output?.[0]
+    assert.equal(part?.type, "text")
+    return JSON.parse(part.text) as unknown
+  }
+  return { requests, lookup }
+}
+
+for (const fixture of [
+  {
+    spec: "openai/gpt-6.2-sol",
+    path: "/proxy/responses",
+    header: "authorization",
+    tool: { type: "web_search" },
+    response: { status: "completed", output: [searchCall, message, message] },
+    expected: summary + "\n" + summary,
+  },
+  {
+    spec: "anthropic/claude-sonnet-4-6",
+    path: "/proxy/v1/messages",
+    header: "x-api-key",
+    tool: { type: "web_search_20250305", name: "web_search", max_uses: 3 },
+    response: {
+      stop_reason: "end_turn",
+      content: [
+        {
+          type: "web_search_tool_result",
+          content: [{ type: "web_search_result", ...source }],
+        },
+        {
+          type: "text",
+          text: summary,
+          citations: [
+            {
+              type: "web_search_result_location",
+              ...source,
+              encrypted_index: "private",
+            },
+          ],
+        },
+      ],
+    },
+    expected: summary,
+  },
+  {
+    spec: "google/gemini-2.5-flash",
+    path: "/proxy/models/gemini-2.5-flash:generateContent",
+    header: "x-goog-api-key",
+    tool: { googleSearch: {} },
+    response: {
+      candidates: [
+        {
+          finishReason: "STOP",
+          content: {
+            parts: [{ thought: true, text: "private" }, { text: summary }],
+          },
+          groundingMetadata: {
+            webSearchQueries: [query],
+            groundingChunks: [
+              { web: { uri: source.url, title: source.title } },
+            ],
+          },
+        },
+      ],
+    },
+    expected: summary,
+  },
+])
+  test(`web_search uses the run model and cited evidence for ${fixture.spec}`, async () => {
+    const stub = await searchFixture(fixture.spec, [
+      Response.json(fixture.response),
+    ])
+    assert.deepEqual(await stub.lookup(), {
+      summary: fixture.expected,
+      sources: [source],
+    })
+    assert.equal(stub.requests.length, 1)
+    const request = stub.requests[0]!
+    assert.equal(request.path, fixture.path)
+    assert.equal(
+      request.headers.get(fixture.header),
+      fixture.header === "authorization" ? "Bearer " + key : key,
+    )
+    assert.deepEqual(request.body.tools, [fixture.tool])
+    assert.ok(JSON.stringify(request.body).includes(query))
+    assert.ok(!JSON.stringify(request.body).includes(key))
+  })
+
+test("web_search rejects uncited, incomplete and unauthenticated evidence without exposing provider errors", async () => {
+  const responses = [
+    Response.json({ status: "completed", output: [message] }),
+    Response.json({ status: "completed", output: [searchCall] }),
+    Response.json({ status: "incomplete", output: [searchCall, message] }),
+    Response.json({
+      status: "completed",
+      output: [searchCall, citedMessage(key)],
+    }),
+    Response.json({
+      status: "completed",
+      output: [searchCall, citedMessage(summary, "file:///private")],
+    }),
+    Response.json({ error: key }, { status: 401 }),
+    new Response("not JSON"),
+  ]
+  const stub = await searchFixture("openai/gpt-6.2-sol", [...responses])
+  for (const _response of responses)
+    await assert.rejects(stub.lookup, {
+      message: "Web search unavailable or returned no cited evidence.",
+    })
+  assert.equal(stub.requests.length, responses.length)
+})
+
+test("a failed server-side search is an error even in a successful Messages response", async () => {
+  const stub = await searchFixture("anthropic/claude-sonnet-4-6", [
+    Response.json({
+      stop_reason: "end_turn",
+      content: [
+        {
+          type: "web_search_tool_result",
+          content: {
+            type: "web_search_tool_result_error",
+            error_code: "unavailable",
+          },
+        },
+        {
+          type: "text",
+          text: summary,
+          citations: [{ type: "web_search_result_location", ...source }],
+        },
+      ],
+    }),
+  ])
+  await assert.rejects(stub.lookup, /Web search unavailable/)
 })
