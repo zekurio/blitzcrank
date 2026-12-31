@@ -37,7 +37,7 @@ stdenv.mkDerivation (finalAttrs: {
     inherit (finalAttrs) version src;
     inherit pnpm;
     fetcherVersion = 4;
-    hash = "sha256-p4VslSJjzeLBSTixEhG+zmpiWhl0W0ZqgV3aBUk2H6c=";
+    hash = "sha256-XYiLakLSnnMPjWMUs8ysCsnAlpLg/6kjmV/shAk2jjc=";
   };
 
   # Bun standalone executables append their embedded bytecode bundle to the
